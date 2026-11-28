@@ -11,7 +11,7 @@ You need
    https://aka.ms/vs/17/release/vc_redist.x64.exe
 3. A graphics card that supports DirectX 12.
 
-Install it with "FIFA 10 PC Setup.exe": it adds a FIFA 10 shortcut (uninstall it from Windows
+Install it with "FIFA10-PC-Setup.exe": it adds a FIFA 10 shortcut (uninstall it from Windows
 Settings > Apps, like any program). The first time you start it, the launcher asks for your FIFA 10
 ISO and unpacks it, then builds the PlayStation-style menus from your game files (about a minute,
 once).
@@ -25,7 +25,7 @@ launcher loads the PlayStation-style menus, the PC settings and the online setti
 
 Playing online with a friend who is hosting
 -------------------------------------------
-1. Install with "FIFA 10 PC Setup.exe".
+1. Install with "FIFA10-PC-Setup.exe".
 2. Open FIFA 10 (the shortcut, or "FIFA 10 Launcher.exe").
 3. Game files (first start only): click "ISO file..." and choose your FIFA 10 ISO (or drag
    the ISO onto the launcher). It is extracted next to the launcher, about 6 GB, which takes a

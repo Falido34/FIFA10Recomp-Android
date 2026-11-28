@@ -1,4 +1,4 @@
-# Builds "FIFA 10 PC Setup.exe": the setup program (launcher\Installer.cs, compiled with the
+# Builds "FIFA10-PC-Setup.exe": the setup program (launcher\Installer.cs, compiled with the
 # C# compiler that ships with Windows) with the release zip appended, then a 16-byte footer ("F10SETUP" +
 # the zip's offset). One file, no installer toolkit.
 #   powershell -ExecutionPolicy Bypass -File tools\make_installer.ps1
@@ -7,7 +7,7 @@ param([switch]$Rezip)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $zip  = "$root\dist\FIFA 10 PC.zip"
-$out  = "$root\dist\FIFA 10 PC Setup.exe"
+$out  = "$root\dist\FIFA10-PC-Setup.exe"
 $work = "$root\dist\setup_build"
 $src  = "$root\launcher"
 

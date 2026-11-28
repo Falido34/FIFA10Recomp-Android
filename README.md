@@ -51,7 +51,7 @@ renderer, online play through its own server, and a PlayStation-style option for
 
 ## Playing
 
-1. Download `FIFA 10 PC Setup.exe` from [Releases](../../releases) and run it. Windows may warn
+1. Download `FIFA10-PC-Setup.exe` from [Releases](../../releases) and run it. Windows may warn
    that it's from an unknown publisher (it isn't code-signed): click "More info", then "Run anyway".
 2. Start **FIFA 10** from the shortcut. The first time, the launcher asks for your FIFA 10 Xbox 360
    ISO and unpacks it (about 6 GB, a few minutes, once).
@@ -100,7 +100,7 @@ Then run `game\out\build\release\FIFA 10 Launcher.exe`.
 
 - **Changing the SDK:** edit `rexglue-sdk\`, rebuild it with `tools\setup_sdk.ps1` (it applies the
   patch only once), and save your changes with `tools\make_sdk_patch.ps1`.
-- **Release builds:** `tools\make_installer.ps1 -Rezip` makes `dist\FIFA 10 PC Setup.exe`, with
+- **Release builds:** `tools\make_installer.ps1 -Rezip` makes `dist\FIFA10-PC-Setup.exe`, with
   no EA files in it. It downloads the embeddable Python and Pillow that the launcher uses to build
   the mod on players' PCs.
 - **First-boot pipeline list:** `tools\make_regpu_seed.py` builds ReGPU's list from recorded play
