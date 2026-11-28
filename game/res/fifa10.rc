@@ -1,0 +1,3 @@
+// Application icon: Explorer, the taskbar and SDL's window class all use the first icon in the exe.
+// Built by mods/make_icons.py from the disc's dashboard art.
+MAINICON ICON "fifa10.ico"

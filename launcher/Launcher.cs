@@ -1,0 +1,1686 @@
+// FIFA 10 (recomp) launcher: game files folder, online username, play offline / host a server /
+// join a server. Builds with the C# 5 compiler that ships with Windows (.NET Framework 4):
+//   launcher\build.ps1  ->  game\out\build\release\FIFA 10 Launcher.exe
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Forms;
+
+namespace Fifa10Launcher {
+
+static class Program {
+    [STAThread]
+    static void Main() {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        var form = new LauncherForm();
+        if (Environment.GetCommandLineArgs().Any(a => a == "--build-mod")) form.BuildModAndExit();
+        Application.Run(form);
+    }
+}
+
+// ------------------------------------------------------------------------------------ settings
+class LauncherSettings {
+    public string DataRoot = "";
+    public string Ps3Root = "";           // the player's FIFA 10 PS3 copy (optional; see the mod build)
+    public string Username = "";
+    public string Mode = "offline";      // offline | host | join
+    public string ServerAddress = "";
+    public string PublicIp = "";
+    public bool FirewallDone = false;
+    public string Renderer = "regpu";     // regpu (default) | xenos (launcher.ini renderer=)
+    // 2: ReGPU is the default renderer. Launchers before it saved "renderer=xenos" (and the game's
+    // PC SETTINGS screen gpu_plugin = "xenos") whether or not anyone chose it: see MigrateToRegpu.
+    public const int CurrentVersion = 2;
+    public int Version = 0;
+    // Discord application ("FIFA 10" on discord.com/developers): its id names the game in Discord.
+    // Everyone who plays together needs the same id for invites, so it is built in; launcher.ini
+    // can override it (discord_app_id=..., or "off" to disable Discord).
+    public const string BuiltInDiscordAppId = "1570482220890718228";
+    public string DiscordAppId = BuiltInDiscordAppId;
+
+    static string FilePath { get { return Path.Combine(AppDir.Path, "launcher.ini"); } }
+
+    public static LauncherSettings Load() {
+        var s = new LauncherSettings();
+        try {
+            if (!File.Exists(FilePath)) return s;
+            foreach (var raw in File.ReadAllLines(FilePath, Encoding.UTF8)) {
+                int eq = raw.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = raw.Substring(0, eq).Trim(), v = raw.Substring(eq + 1).Trim();
+                if (k == "data_root") s.DataRoot = v;
+                else if (k == "ps3_root") s.Ps3Root = v;
+                else if (k == "username") s.Username = v;
+                else if (k == "mode") s.Mode = v;
+                else if (k == "server_address") s.ServerAddress = v;
+                else if (k == "public_ip") s.PublicIp = v;
+                else if (k == "firewall") s.FirewallDone = v == "1";
+                else if (k == "discord_app_id" && v.Length > 0) s.DiscordAppId = v;
+                else if (k == "renderer" && v.Length > 0) s.Renderer = v;
+                else if (k == "settings_version") int.TryParse(v, out s.Version);
+            }
+        } catch { }
+        if (s.Version < CurrentVersion) s.MigrateToRegpu();
+        return s;
+    }
+
+    // Once, for settings an older launcher wrote: ReGPU becomes the renderer (the saved "xenos" was
+    // the old default, not a choice). Picking Classic in PC SETTINGS afterwards sticks.
+    void MigrateToRegpu() {
+        Renderer = "regpu";
+        string toml = Path.Combine(AppDir.Path, "fifa10.toml");
+        try {
+            if (File.Exists(toml)) {
+                var lines = File.ReadAllLines(toml);
+                bool changed = false;
+                for (int i = 0; i < lines.Length; i++) {
+                    string line = lines[i].Trim();
+                    if (line.StartsWith("[")) break;   // top-level keys only
+                    int eq = line.IndexOf('=');
+                    if (eq > 0 && line.Substring(0, eq).Trim() == "gpu_plugin" && line.Substring(eq + 1).Trim().Trim('"') == "xenos") {
+                        lines[i] = "gpu_plugin = \"regpu\"";
+                        changed = true;
+                    }
+                }
+                // (no byte order mark: the game's TOML reader refuses one)
+                if (changed) File.WriteAllText(toml, string.Join("\n", lines) + "\n", new UTF8Encoding(false));
+            }
+        } catch { }
+        Version = CurrentVersion;
+        if (File.Exists(FilePath)) Save();
+    }
+
+    public void Save() {
+        try {
+            File.WriteAllLines(FilePath, new[] {
+                "data_root=" + DataRoot, "ps3_root=" + Ps3Root, "username=" + Username, "mode=" + Mode,
+                "server_address=" + ServerAddress, "public_ip=" + PublicIp, "firewall=" + (FirewallDone ? "1" : "0"),
+                // only written when it differs from the built-in id (so a new build's id applies)
+                "discord_app_id=" + (DiscordAppId != BuiltInDiscordAppId ? DiscordAppId : ""),
+                "renderer=" + Renderer, "settings_version=" + CurrentVersion }, Encoding.UTF8);
+        } catch { }
+    }
+}
+
+static class AppDir {
+    public static string Path { get { return System.IO.Path.GetDirectoryName(Application.ExecutablePath); } }
+
+    // The first of: <exe dir>\<name>, or the project layout (game\out\build\release -> repo root\<alt>).
+    public static string Find(string name, string alt) {
+        string a = System.IO.Path.Combine(Path, name);
+        if (Directory.Exists(a)) return a;
+        string b = System.IO.Path.GetFullPath(System.IO.Path.Combine(Path, @"..\..\..\..", alt));
+        if (Directory.Exists(b)) return b;
+        return null;
+    }
+}
+
+// ------------------------------------------------------------------------------------ look
+static class Theme {
+    public static readonly Color Back = Color.FromArgb(20, 20, 22);
+    public static readonly Color Panel = Color.FromArgb(32, 32, 35);
+    public static readonly Color Field = Color.FromArgb(46, 46, 50);
+    public static readonly Color Text = Color.FromArgb(238, 238, 240);
+    public static readonly Color Dim = Color.FromArgb(160, 160, 165);
+    public static readonly Color Red = Color.FromArgb(227, 25, 46);
+    public static readonly Color Green = Color.FromArgb(61, 200, 120);
+
+    static PrivateFontCollection fonts = new PrivateFontCollection();
+    static FontFamily heavy, medium;
+
+    // The game's own UI fonts (extracted into the mod folder by mods\build_mod.py).
+    public static void LoadFonts() {
+        string mods = AppDir.Find("mods", @"mods\out");
+        if (mods == null) return;
+        string dir = System.IO.Path.Combine(mods, "fonts");
+        try {
+            string h = System.IO.Path.Combine(dir, "ui_heavy.ttf"), m = System.IO.Path.Combine(dir, "ui_medium.ttf");
+            if (File.Exists(h)) { fonts.AddFontFile(h); }
+            if (File.Exists(m)) { fonts.AddFontFile(m); }
+            foreach (var f in fonts.Families) {
+                if (f.Name.IndexOf("Hv", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    f.Name.IndexOf("Heavy", StringComparison.OrdinalIgnoreCase) >= 0) heavy = f;
+                else medium = f;
+            }
+            if (heavy == null && fonts.Families.Length > 0) heavy = fonts.Families[0];
+            if (medium == null) medium = heavy;
+        } catch { }
+    }
+
+    public static Font Heavy(float size) {
+        return heavy != null ? new Font(heavy, size, FontStyle.Regular, GraphicsUnit.Point)
+                             : new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Point);
+    }
+    public static Font Medium(float size) {
+        return medium != null ? new Font(medium, size, FontStyle.Regular, GraphicsUnit.Point)
+                              : new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Point);
+    }
+}
+
+// Flat dark button with a red "primary" variant.
+class FlatButton : Button {
+    public bool Primary;
+    public FlatButton(string text, bool primary) {
+        Text = text; Primary = primary;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = primary ? 0 : 1;
+        FlatAppearance.BorderColor = Color.FromArgb(80, 80, 86);
+        BackColor = primary ? Theme.Red : Theme.Field;
+        ForeColor = Color.White;
+        FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(245, 45, 66) : Color.FromArgb(62, 62, 68);
+        FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(190, 15, 35) : Color.FromArgb(40, 40, 44);
+        Cursor = Cursors.Hand;
+        TabStop = true;
+    }
+}
+
+// A thin progress bar in the theme's red.
+class ProgressStrip : Panel {
+    double fraction;
+    public double Fraction {
+        get { return fraction; }
+        set { fraction = Math.Max(0, Math.Min(1, value)); Invalidate(); }
+    }
+    public ProgressStrip() { BackColor = Theme.Field; DoubleBuffered = true; }
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        using (var b = new SolidBrush(Theme.Red)) e.Graphics.FillRectangle(b, 0, 0, (int)(Width * fraction), Height);
+    }
+}
+
+// A section card: grey title band like the game's settings screens.
+class Section : Panel {
+    public string Title;
+    public Section(string title) {
+        Title = title;
+        BackColor = Theme.Panel;
+        DoubleBuffered = true;
+        Padding = new Padding(18, 44, 18, 14);
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;   // (grid fitting detaches the L's foot in the game's font)
+        using (var b = new SolidBrush(Color.FromArgb(92, 92, 96))) g.FillRectangle(b, 0, 0, Width, 32);
+        using (var r = new SolidBrush(Theme.Red)) g.FillRectangle(r, 0, 0, 5, 32);
+        using (var f = Theme.Heavy(11f))
+        using (var t = new SolidBrush(Color.White))
+            g.DrawString(Title, f, t, 16, 6);
+    }
+}
+
+// ------------------------------------------------------------------------------------ form
+class LauncherForm : Form {
+    LauncherSettings settings = LauncherSettings.Load();
+
+    TextBox dataBox, userBox, serverBox, publicBox, logBox;
+    Label dataStatus, userStatus, hostInfo, statusLabel, serverState;
+    FlatButton offlineButton, hostButton, joinButton;
+    string mode = "offline";
+    Panel hostPanel, joinPanel;
+    FlatButton playButton, browseButton, isoButton, stopServerButton, detectButton;
+    ProgressStrip extractBar;
+    System.Threading.Thread extractThread;
+    volatile bool extracting, cancelExtract;
+    bool playAfterExtract;   // (extraction started by Play: the game starts when it is done)
+    // the mod build (installed game: see ModNeedsBuild)
+    FlatButton ps3Button, ps3ClearButton;
+    Label ps3Label;
+    Process modProcess;
+    bool modBuilding, playAfterModBuild, skipModThisRun, closeAfterModBuild;
+    List<string> modLog = new List<string>();
+    Label upnpState;
+    Process serverProcess;
+    Process gameProcess;
+    // Discord (see Discord.cs)
+    DiscordIpc discord;
+    Label discordState;
+    System.Windows.Forms.Timer statusTimer;
+    ServerStatus lastStatus;
+    string gameMode, gameServerIp, joinSecret;
+    string joinCheckedFor;  // a server that failed the reachability check: the next Play joins anyway
+    long gameStartUnix;
+
+    public LauncherForm() {
+        Theme.LoadFonts();
+        Text = "FIFA 10 Launcher";
+        BackColor = Theme.Back;
+        ForeColor = Theme.Text;
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(720, 850);
+        Font = Theme.Medium(10f);
+        DoubleBuffered = true;
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }   // launcher.ico, built in
+        BuildUi();
+        LoadIntoUi();
+        HandleCreated += delegate { InitDiscord(); };
+        FormClosing += OnClosing;
+        Shown += delegate { ActiveControl = playButton; };
+    }
+
+    // ---------------------------------------------------------------- layout
+    void BuildUi() {
+        var header = new Panel { Location = new Point(0, 0), Size = new Size(720, 112), BackColor = Theme.Back };
+        header.Paint += PaintHeader;
+        discordState = new Label { Location = new Point(470, 14), Size = new Size(236, 20), TextAlign = ContentAlignment.MiddleRight,
+                                   BackColor = Color.Transparent, ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) };
+        header.Controls.Add(discordState);
+        Controls.Add(header);
+
+        int x = 24, w = 672, y = 124;
+
+        // game files
+        // (an installed game builds its mod from the player's files: it gets a PS3 copy row)
+        int filesH = ModBuilderPresent ? 172 : 128, extra = filesH - 128;
+        ClientSize = new Size(720, 850 + extra);
+        var files = new Section("GAME FILES") { Location = new Point(x, y), Size = new Size(w, filesH) };
+        files.Controls.Add(new Label { Text = "Your FIFA 10 disc: its ISO file (extracted for you, once), or a folder with its files",
+                                       Location = new Point(18, 42), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) });
+        dataBox = MakeBox(new Point(18, 66), 400);
+        dataBox.TextChanged += delegate { ValidateData(); };
+        isoButton = new FlatButton("ISO file...", false) { Location = new Point(426, 64), Size = new Size(112, 30) };
+        isoButton.Click += OnIso;
+        browseButton = new FlatButton("Folder...", false) { Location = new Point(546, 64), Size = new Size(108, 30) };
+        browseButton.Click += OnBrowse;
+        dataStatus = new Label { Location = new Point(18, 100), AutoSize = true, Font = Theme.Medium(9f) };
+        extractBar = new ProgressStrip { Location = new Point(18, 121), Size = new Size(636, 4), Visible = false };
+        files.Controls.AddRange(new Control[] { dataBox, isoButton, browseButton, dataStatus, extractBar });
+        if (ModBuilderPresent) {
+            ps3Label = new Label { Location = new Point(18, 141), Size = new Size(486, 20), Font = Theme.Medium(9f), AutoEllipsis = true };
+            ps3ClearButton = new FlatButton("x", false) { Location = new Point(510, 136), Size = new Size(28, 28), Visible = false };
+            ps3ClearButton.Click += delegate { SetPs3Root(""); };
+            ps3Button = new FlatButton("PS3 copy...", false) { Location = new Point(546, 136), Size = new Size(108, 28) };
+            ps3Button.Click += OnPs3;
+            files.Controls.AddRange(new Control[] { ps3Label, ps3ClearButton, ps3Button });
+        }
+        Controls.Add(files);
+        y += filesH + 14;
+
+        // profile
+        var profile = new Section("ONLINE PROFILE") { Location = new Point(x, y), Size = new Size(w, 104) };
+        profile.Controls.Add(new Label { Text = "Username", Location = new Point(18, 48), AutoSize = true });
+        userBox = MakeBox(new Point(120, 44), 260);
+        userBox.MaxLength = 15;
+        userBox.TextChanged += delegate { ValidateUser(); };
+        userStatus = new Label { Location = new Point(390, 48), AutoSize = true, Font = Theme.Medium(9f), ForeColor = Theme.Dim };
+        profile.Controls.Add(new Label { Text = "Shown to other players. Letters, numbers and spaces; up to 15 characters.",
+                                         Location = new Point(18, 78), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) });
+        profile.Controls.AddRange(new Control[] { userBox, userStatus });
+        Controls.Add(profile);
+        y += 104 + 14;
+
+        // play mode
+        var modeSection = new Section("PLAY MODE") { Location = new Point(x, y), Size = new Size(w, 214) };
+        offlineButton = MakeModeButton("OFFLINE", "offline", 18);
+        hostButton = MakeModeButton("HOST A SERVER", "host", 230);
+        joinButton = MakeModeButton("JOIN A SERVER", "join", 442);
+        modeSection.Controls.AddRange(new Control[] { offlineButton, hostButton, joinButton });
+
+        hostPanel = new Panel { Location = new Point(18, 80), Size = new Size(636, 126), BackColor = Theme.Panel };
+        hostInfo = new Label { Location = new Point(0, 0), Size = new Size(636, 44), ForeColor = Theme.Text };
+        hostPanel.Controls.Add(hostInfo);
+        hostPanel.Controls.Add(new Label { Text = "Internet address", Location = new Point(0, 50), AutoSize = true });
+        publicBox = MakeBox(new Point(150, 46), 190);
+        hostPanel.Controls.Add(publicBox);
+        detectButton = new FlatButton("Detect", false) { Location = new Point(348, 44), Size = new Size(90, 28) };
+        detectButton.Click += OnDetect;
+        hostPanel.Controls.Add(detectButton);
+        upnpState = new Label { Location = new Point(446, 50), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) };
+        hostPanel.Controls.Add(upnpState);
+        hostPanel.Controls.Add(new Label {
+            Text = "Players anywhere in the world join with your internet address. Play opens the ports on your\r\n" +
+                   "router automatically (UPnP); if your router refuses, forward TCP 42100, TCP 10041 and UDP 3658.",
+            Location = new Point(0, 82), Size = new Size(636, 40), ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) });
+        modeSection.Controls.Add(hostPanel);
+
+        joinPanel = new Panel { Location = new Point(18, 80), Size = new Size(636, 126), BackColor = Theme.Panel };
+        joinPanel.Controls.Add(new Label { Text = "Server address", Location = new Point(0, 6), AutoSize = true });
+        serverBox = MakeBox(new Point(140, 2), 300);
+        joinPanel.Controls.Add(serverBox);
+        joinPanel.Controls.Add(new Label {
+            Text = "The address the host's launcher shows: their internet address (e.g. 203.0.113.7)\r\n" +
+                   "or, on the same network, their LAN address. You don't need to change anything on your router.",
+            Location = new Point(0, 40), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) });
+        modeSection.Controls.Add(joinPanel);
+        Controls.Add(modeSection);
+        y += 214 + 26;
+
+        // server log (host mode) / status
+        serverState = new Label { Location = new Point(x, y), AutoSize = true, ForeColor = Theme.Dim };
+        stopServerButton = new FlatButton("Stop server", false) { Location = new Point(x + w - 120, y - 4), Size = new Size(120, 28), Visible = false };
+        stopServerButton.Click += delegate { StopServer(); };
+        Controls.Add(serverState);
+        Controls.Add(stopServerButton);
+        y += 28;
+        logBox = new TextBox { Location = new Point(x, y), Size = new Size(w, 120), Multiline = true, ReadOnly = true,
+                               ScrollBars = ScrollBars.Vertical, BackColor = Color.FromArgb(12, 12, 14), ForeColor = Theme.Dim,
+                               BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 8.5f), Visible = false };
+        Controls.Add(logBox);
+
+        // bottom bar
+        playButton = new FlatButton("PLAY", true) { Location = new Point(x + w - 220, 782 + extra), Size = new Size(220, 50), Font = Theme.Heavy(16f) };
+        playButton.Click += OnPlay;
+        statusLabel = new Label { Location = new Point(x, 780 + extra), Size = new Size(w - 240, 56), ForeColor = Theme.Dim,
+                                  TextAlign = ContentAlignment.MiddleLeft };   // room for two lines
+        Controls.Add(playButton);
+        Controls.Add(statusLabel);
+        AcceptButton = playButton;
+        EnableIsoDrop(this);   // (an ISO dropped anywhere on the launcher is extracted)
+    }
+
+    TextBox MakeBox(Point p, int width) {
+        return new TextBox { Location = p, Width = width, BackColor = Theme.Field, ForeColor = Theme.Text,
+                             BorderStyle = BorderStyle.FixedSingle, Font = Theme.Medium(10.5f) };
+    }
+
+    FlatButton MakeModeButton(string text, string value, int x) {
+        var b = new FlatButton(text, false) { Location = new Point(x, 40), Size = new Size(204, 34), Font = Theme.Heavy(10.5f) };
+        b.Click += delegate { mode = value; UpdateMode(); };
+        return b;
+    }
+
+    static readonly Image HeaderArt = LoadHeaderArt();
+    static Image LoadHeaderArt() {
+        try {
+            var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("header.jpg");
+            return s != null ? Image.FromStream(s) : null;
+        } catch { return null; }
+    }
+
+    void PaintHeader(object sender, PaintEventArgs e) {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAlias;   // (grid fitting detaches the L's foot in the game's font)
+        var c = (Control)sender;
+        // background: a strip of the game's menu art (PIC1.png: pitch + red swoosh), built in as header.jpg
+        if (HeaderArt != null) {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(HeaderArt, new Rectangle(0, 0, c.Width, c.Height));
+        } else {
+            using (var bg = new LinearGradientBrush(new Rectangle(0, 0, c.Width, c.Height), Color.FromArgb(120, 10, 22), Theme.Back, 0f))
+                g.FillRectangle(bg, 0, 0, c.Width, c.Height);
+        }
+        using (var f1 = Theme.Medium(13f)) using (var f2 = Theme.Heavy(30f))
+        using (var dim = new SolidBrush(Color.FromArgb(215, 215, 220))) using (var white = new SolidBrush(Color.White)) {
+            g.DrawString("EA SPORTS", f1, dim, 26, 18);
+            g.DrawString("FIFA 10", f2, white, 22, 38);
+            var size = g.MeasureString("FIFA 10", f2);
+            g.DrawString("LAUNCHER", f1, dim, 30 + size.Width, 62);
+        }
+        using (var r = new SolidBrush(Theme.Red)) g.FillRectangle(r, 0, c.Height - 4, c.Width, 4);
+    }
+
+    // ---------------------------------------------------------------- state
+    void LoadIntoUi() {
+        dataBox.Text = settings.DataRoot.Length > 0 ? settings.DataRoot : GuessDataRoot();
+        if (dataBox.Text.Length == 0) dataBox.Text = GuessIso();
+        UpdatePs3Label();
+        userBox.Text = settings.Username.Length > 0 ? settings.Username : SuggestedName();
+        serverBox.Text = settings.ServerAddress;
+        publicBox.Text = settings.PublicIp;
+        mode = settings.Mode == "host" || settings.Mode == "join" ? settings.Mode : "offline";
+        string lan = LanAddress();
+        var addrs = LocalAddresses();
+        string extra = addrs.Count > 1 ? "     also: " + string.Join(", ", addrs.Skip(1).Take(2)) : "";
+        hostInfo.Text = "Players on your network join with:   " + (lan ?? "(no network found)") + extra +
+                        "\r\nThe server starts when you press Play and stops when you close the launcher.";
+        ValidateData();
+        ValidateUser();
+        UpdateMode();
+    }
+
+    // First run: a disc folder next to the launcher, if there is one.
+    static string GuessDataRoot() {
+        foreach (var d in new[] { Path.Combine(AppDir.Path, "game"), Path.Combine(AppDir.Path, "FIFA 10") })
+            if (File.Exists(Path.Combine(d, "default.xex"))) return d;
+        return "";
+    }
+
+    // First run without game files: a disc image next to the launcher, if there is exactly one.
+    static string GuessIso() {
+        try {
+            var isos = Directory.GetFiles(AppDir.Path, "*.iso");
+            return isos.Length == 1 ? isos[0] : "";
+        } catch { return ""; }
+    }
+
+    string SuggestedName() {
+        string n = new string(Environment.UserName.Where(ch => char.IsLetterOrDigit(ch) || ch == ' ').ToArray());
+        return n.Length > 15 ? n.Substring(0, 15) : n;
+    }
+
+    string CurrentMode() { return mode; }
+
+    void UpdateMode() {
+        foreach (var pair in new[] { Tuple.Create(offlineButton, "offline"), Tuple.Create(hostButton, "host"), Tuple.Create(joinButton, "join") }) {
+            bool on = pair.Item2 == mode;
+            pair.Item1.BackColor = on ? Theme.Red : Theme.Field;
+            pair.Item1.FlatAppearance.BorderSize = on ? 0 : 1;
+            pair.Item1.FlatAppearance.MouseOverBackColor = on ? Color.FromArgb(245, 45, 66) : Color.FromArgb(62, 62, 68);
+        }
+        hostPanel.Visible = mode == "host";
+        joinPanel.Visible = mode == "join";
+        bool serverUp = serverProcess != null && !serverProcess.HasExited;
+        logBox.Visible = mode == "host" || serverUp;
+        serverState.Visible = logBox.Visible;
+        if (!serverUp) serverState.Text = mode == "host" ? "Server: not running" : "";
+    }
+
+    bool ValidateData() {
+        string d = dataBox.Text.Trim().Trim('"');
+        string[] need = { "default.xex", "fifadllzf.xex", "data0.big" };
+        if (extracting) return false;
+        if (IsIsoPath(d)) {
+            dataStatus.Text = "Disc image: press Play or \"ISO file...\" to extract it (once, about 6 GB).";
+            dataStatus.ForeColor = Theme.Dim;
+            return false;
+        }
+        bool ok = d.Length > 0 && Directory.Exists(d) && need.All(f => File.Exists(Path.Combine(d, f)));
+        if (d.Length == 0) { dataStatus.Text = "Choose your FIFA 10 ISO (ISO file...) or its extracted folder (Folder...)."; dataStatus.ForeColor = Theme.Dim; }
+        else if (ok) { dataStatus.Text = "✓  FIFA 10 game files found"; dataStatus.ForeColor = Theme.Green; }
+        else {
+            var missing = need.Where(f => !File.Exists(Path.Combine(d, f))).ToArray();
+            dataStatus.Text = "✗  Not a FIFA 10 folder (missing " + string.Join(", ", missing) + ")";
+            dataStatus.ForeColor = Theme.Red;
+        }
+        return ok;
+    }
+
+    bool ValidateUser() {
+        string u = userBox.Text.Trim();
+        bool ok = u.Length >= 1 && u.Length <= 15 && u.All(ch => char.IsLetterOrDigit(ch) || ch == ' ');
+        userStatus.Text = u.Length == 0 ? "Required" : ok ? "✓" : "Letters, numbers and spaces only";
+        userStatus.ForeColor = ok ? Theme.Green : Theme.Red;
+        return ok;
+    }
+
+    void OnBrowse(object sender, EventArgs e) {
+        using (var dlg = new FolderBrowserDialog()) {
+            dlg.Description = "Select the folder with your extracted FIFA 10 disc (contains default.xex)";
+            dlg.ShowNewFolderButton = false;
+            if (Directory.Exists(dataBox.Text.Trim())) dlg.SelectedPath = dataBox.Text.Trim();
+            if (dlg.ShowDialog(this) == DialogResult.OK) dataBox.Text = dlg.SelectedPath;
+        }
+    }
+
+    // ---------------------------------------------------------------- play
+    void OnPlay(object sender, EventArgs e) {
+        if (gameProcess != null && !gameProcess.HasExited) { SetStatus("FIFA 10 is already running.", false); return; }
+        if (extracting) { SetStatus("Wait for the game files to finish extracting.", false); return; }
+        if (IsIsoPath(dataBox.Text.Trim().Trim('"'))) {
+            playAfterExtract = true;
+            StartIsoExtract(dataBox.Text.Trim().Trim('"'));
+            return;
+        }
+        if (!ValidateData()) { SetStatus("Choose your FIFA 10 game files folder first.", true); return; }
+        if (!ValidateUser()) { SetStatus("Enter a valid username.", true); return; }
+        string exe = Path.Combine(AppDir.Path, "fifa10.exe");
+        if (!File.Exists(exe)) { SetStatus("fifa10.exe was not found next to the launcher.", true); return; }
+        if (modBuilding) { SetStatus("Wait for the PlayStation-style menus to finish building.", false); return; }
+        if (!skipModThisRun && ModNeedsBuild()) {
+            playAfterModBuild = true;
+            StartModBuild();
+            return;
+        }
+
+        string mode = CurrentMode();
+        if (mode == "join") {
+            string serverIp = ResolveIPv4(serverBox.Text.Trim());
+            if (serverIp == null) { SetStatus("Could not find the server address \"" + serverBox.Text.Trim() + "\".", true); return; }
+            if (joinCheckedFor == serverIp) { joinCheckedFor = null; LaunchGame(mode, serverIp); return; }
+            // Is the server reachable from here? (TCP 42100 and 10041, and the relay's UDP 3658)
+            playButton.Enabled = false;
+            SetStatus("Checking the server at " + serverIp + " ...", false);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                string problem = CheckServer(serverIp);
+                BeginInvoke((Action)delegate {
+                    playButton.Enabled = true;
+                    if (problem == null) { LaunchGame(mode, serverIp); return; }
+                    joinCheckedFor = serverIp;
+                    SetStatus(problem + " Press Play again to try anyway.", true);
+                });
+            });
+        } else if (mode == "host") {
+            string pub = publicBox.Text.Trim();
+            if (pub.Length > 0 && ResolveIPv4(pub) == null) { SetStatus("The internet address is not a valid IP address.", true); return; }
+            // router ports + public address (UPnP) take a few seconds: off the UI thread
+            playButton.Enabled = false;
+            SetStatus("Opening ports on your router ...", false);
+            string lan = LanAddress();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                string external, why;
+                bool mapped = Upnp.OpenPorts(lan, out external, out why);
+                // Without UPnP the router can't say whether it is reachable: look at the route out instead
+                string nat = mapped ? null : NatDiagnosis();
+                // ... nor tell us the internet address, which the server hands to remote players and which
+                // is the address to share: ask a "what is my IP" service, as the Detect button does.
+                if (pub.Length == 0 && (external == null || !IsPublic(external))) {
+                    try {
+                        System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;  // TLS 1.2
+                        using (var wc = new WebClient()) {
+                            string ip = wc.DownloadString("https://api.ipify.org").Trim();
+                            if (IsPublic(ip)) external = ip;
+                        }
+                    } catch { }
+                }
+                BeginInvoke((Action)delegate {
+                    ShowUpnpResult(mapped, external, why);
+                    if (nat != null) SetStatus(nat, true);
+                    if (pub.Length == 0 && external != null && IsPublic(external)) { pub = external; publicBox.Text = external; }
+                    EnsureFirewallRules();
+                    if (!StartServer(pub)) { playButton.Enabled = true; return; }
+                    LaunchGame(mode, "127.0.0.1");
+                });
+            });
+        } else {
+            LaunchGame(mode, null);
+        }
+    }
+
+    void LaunchGame(string mode, string serverIp) {
+        string exe = Path.Combine(AppDir.Path, "fifa10.exe");
+        settings.DataRoot = dataBox.Text.Trim().Trim('"');
+        settings.Username = userBox.Text.Trim();
+        settings.Mode = mode;
+        settings.ServerAddress = serverBox.Text.Trim();
+        settings.PublicIp = publicBox.Text.Trim();
+        settings.Save();
+
+        var args = new List<string> {
+            Quote("--game_data_root=" + settings.DataRoot),
+            // renderer: regpu (ReGPU, the default, when its plugin is beside the game) or xenos (the SDK's,
+            // "Classic"); the in-game PC SETTINGS choice (fifa10.toml gpu_plugin) wins over launcher.ini
+            "--gpu_plugin=" + (((SavedSetting("gpu_plugin") ?? settings.Renderer) == "regpu" &&
+                                File.Exists(Path.Combine(AppDir.Path, "rexgpu-regpu.dll"))) ? "regpu" : "xenos"),
+            "--readback_resolve=fast",
+            "--edram_ownership_no_wrap=true", "--log_level=info", "--log_file=run.log",
+            Quote("--user_gamertag=" + settings.Username), "--user_xuid=" + XuidFor(settings.Username) };
+        // window / resolution: the in-game PC SETTINGS screen owns these once it has saved them
+        if (!PcSettingsSaved()) args.AddRange(new[] { "--no-fullscreen", "--window_width=1280", "--window_height=720", "--resolution_scale=1" });
+        string mods = skipModThisRun ? null : AppDir.Find("mods", @"mods\out");
+        if (mods != null) args.Add(Quote("--mod_data_root=" + mods));
+        // online: match traffic goes through the server's relay (UDP 3658), so players behind any
+        // router can reach each other; only the host's router needs open ports.
+        if (serverIp != null) args.AddRange(new[] { "--online_enabled=true", "--online_server_ip=" + serverIp,
+                                                    "--online_relay=" + serverIp + ":3658" });
+
+        try {
+            var psi = new ProcessStartInfo(exe, string.Join(" ", args)) { WorkingDirectory = AppDir.Path, UseShellExecute = false };
+            gameProcess = Process.Start(psi);
+            gameProcess.EnableRaisingEvents = true;
+            gameProcess.Exited += delegate {
+                BeginInvoke((Action)delegate { SetStatus("FIFA 10 closed.", false); playButton.Enabled = true; UpdateDiscord(); });
+            };
+            gameMode = mode;
+            gameServerIp = mode == "host" ? "127.0.0.1" : serverIp;
+            // what friends join with: the host's internet address (else this PC's LAN address),
+            // or the server this player joined
+            string shareAddr = mode == "host" ? (settings.PublicIp.Length > 0 ? settings.PublicIp : LanAddress())
+                             : mode == "join" ? settings.ServerAddress : null;
+            joinSecret = string.IsNullOrEmpty(shareAddr) ? null : DiscordIpc.SecretPrefix + shareAddr;
+            gameStartUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+            lastStatus = null;
+            UpdateDiscord();
+            PollServerStatus();
+            playButton.Enabled = false;
+            SetStatus(mode == "offline" ? "Starting FIFA 10 ..." :
+                      mode == "host" ? "Starting FIFA 10 on your server ..." : "Starting FIFA 10, joining " + serverIp + " ...", false);
+            if (mode != "host") WindowState = FormWindowState.Minimized;
+        } catch (Exception ex) {
+            SetStatus("Could not start FIFA 10: " + ex.Message, true);
+        }
+    }
+
+    // ---------------------------------------------------------------- internet hosting
+    void OnDetect(object sender, EventArgs e) {
+        detectButton.Enabled = false;
+        upnpState.Text = "Asking your router ...";
+        upnpState.ForeColor = Theme.Dim;
+        string lan = LanAddress();
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            string routerWan, why;
+            bool mapped = Upnp.OpenPorts(lan, out routerWan, out why);
+            string pub = routerWan != null && IsPublic(routerWan) ? routerWan : null;
+            // The router did not say: ask a public "what is my IP" service (only when Detect is clicked).
+            if (pub == null) {
+                try {
+                    System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;  // TLS 1.2
+                    using (var wc = new WebClient()) {
+                        string ip = wc.DownloadString("https://api.ipify.org").Trim();
+                        if (IsPublic(ip)) pub = ip;
+                    }
+                } catch { }
+            }
+            BeginInvoke((Action)delegate {
+                detectButton.Enabled = true;
+                ShowUpnpResult(mapped, routerWan, why);   // a private router WAN address = CGNAT warning
+                if (pub != null) publicBox.Text = pub;
+                else if (routerWan == null) SetStatus("Could not find your internet address. Look it up and type it in.", true);
+            });
+        });
+    }
+
+    void ShowUpnpResult(bool mapped, string external, string why) {
+        if (external != null && !IsPublic(external)) {
+            upnpState.Text = "✗ Your internet provider shares your address (CGNAT)";
+            upnpState.ForeColor = Theme.Red;
+            SetStatus("Players outside your network can't reach this PC (CGNAT). Use a VPN such as Radmin VPN, or let them host.", true);
+        } else if (mapped) {
+            upnpState.Text = "✓ Router ports opened";
+            upnpState.ForeColor = Theme.Green;
+        } else {
+            upnpState.Text = "✗ " + (why ?? "Router did not open the ports");
+            upnpState.ForeColor = Theme.Red;
+            SetStatus("Players outside your home can only join after you forward TCP 42100, TCP 10041 and UDP 3658 to " +
+                      (LanAddress() ?? "this PC") + " in your router's settings.", true);
+        }
+    }
+
+    // Joining: null when the server answers on its ports (TCP 42100 redirector, TCP 10041 Blaze) and its match relay (UDP 3658),
+    // else what's wrong, for the status line.
+    static bool TcpAnswers(string ip, int port) {
+        try {
+            using (var c = new TcpClient()) {
+                var ar = c.BeginConnect(ip, port, null, null);
+                bool ok = ar.AsyncWaitHandle.WaitOne(4000) && c.Connected;
+                if (ok) c.EndConnect(ar);
+                return ok;
+            }
+        } catch { return false; }
+    }
+
+    static string CheckServer(string ip) {
+        if (!TcpAnswers(ip, 42100))
+            return "Can't reach the server at " + ip + ": nothing answers on TCP 42100. The host's router or firewall " +
+                   "isn't letting players in (port forwarding, or their provider shares one address between homes: CGNAT). " +
+                   "Either of you can run the server and it plays the same, so the other player can host instead.";
+        // the game is sent on to the Blaze port after the redirector
+        if (!TcpAnswers(ip, 10041))
+            return "The server at " + ip + " answers on TCP 42100 but not on TCP 10041, where the game logs in next: " +
+                   "the host needs to forward TCP 10041 too (on AT&T: add it to the same custom service in NAT/Gaming).";
+        bool udp = false;
+        try {
+            using (var u = new UdpClient()) {
+                u.Client.ReceiveTimeout = 1500;
+                var q = Encoding.ASCII.GetBytes("RLQ?");
+                var from = new IPEndPoint(IPAddress.Any, 0);
+                for (int i = 0; i < 3 && !udp; i++) {
+                    u.Send(q, q.Length, ip, 3658);
+                    try {
+                        byte[] r = u.Receive(ref from);
+                        udp = r.Length >= 4 && Encoding.ASCII.GetString(r, 0, 4) == "RLQS";
+                    } catch (SocketException) { }
+                }
+            }
+        } catch { udp = false; }
+        if (!udp)
+            return "The server at " + ip + " answers, but its match relay (UDP 3658) doesn't: matches would not start. " +
+                   "The host should forward UDP 3658 as well as the TCP ports.";
+        return null;
+    }
+
+    // Hosting without UPnP: the first few hops towards the internet. A private or shared (100.64/10)
+    // address after the home router means another router sits in between (double NAT, forward the ports
+    // on both) or the provider shares one address between homes (CGNAT: nothing can be forwarded).
+    static string NatDiagnosis() {
+        try {
+            var target = IPAddress.Parse("8.8.8.8");
+            var buf = new byte[32];
+            using (var ping = new Ping()) {
+                for (int ttl = 2; ttl <= 2; ttl++) {  // the hop right after the home router
+                    PingReply r = null;
+                    for (int attempt = 0; attempt < 2 && (r == null || r.Address == null); attempt++) {
+                        try { r = ping.Send(target, 1500, buf, new PingOptions(ttl, true)); } catch { r = null; }
+                    }
+                    if (r == null || r.Address == null) continue;      // a silent hop
+                    string hop = r.Address.ToString();
+                    if (IsPublic(hop) || r.Status == IPStatus.Success) return null;   // reached the internet
+                    byte[] b = r.Address.GetAddressBytes();
+                    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
+                        return "Your internet provider shares one internet address between homes (CGNAT, router " + hop +
+                               "): players can't connect to a server on this PC, even with port forwarding. Let the other player host: it plays the same.";
+                    return "After your router the connection goes through another private network (" + hop + "). That usually means a " +
+                           "second router (forward TCP 42100, TCP 10041 and UDP 3658 on both) or that your provider shares your " +
+                           "address (CGNAT). If players can't join, let the other player host: it plays the same.";
+                }
+            }
+        } catch { }
+        return null;
+    }
+
+    static bool IsPublic(string ip) {
+        IPAddress a;
+        if (!IPAddress.TryParse(ip, out a) || a.AddressFamily != AddressFamily.InterNetwork) return false;
+        byte[] b = a.GetAddressBytes();
+        if (b[0] == 10 || b[0] == 127 || b[0] == 0) return false;
+        if (b[0] == 192 && b[1] == 168) return false;
+        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
+        if (b[0] == 169 && b[1] == 254) return false;
+        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;   // carrier-grade NAT
+        return true;
+    }
+
+    // Windows Firewall: allow the server's ports in (once; asks for administrator rights).
+    // Opens the server ports in Windows Firewall (one administrator prompt). Also removes "Block" rules for
+    // the Python that runs the server: Windows creates those when its "allow Python on the network" prompt
+    // is answered with only Private ticked, and a Block rule beats every Allow rule, so on a network that
+    // Windows calls Public nobody from outside could connect.
+    void EnsureFirewallRules() {
+        string python = RealPython();
+        bool blocked = python != null && PythonBlocked(python);
+        if (settings.FirewallDone && !blocked) return;
+        try {
+            string script =
+                "netsh advfirewall firewall delete rule name='FIFA 10 Server' | Out-Null;" +
+                "netsh advfirewall firewall add rule name='FIFA 10 Server' dir=in action=allow protocol=TCP localport=42100,10041 | Out-Null;" +
+                "netsh advfirewall firewall add rule name='FIFA 10 Server' dir=in action=allow protocol=UDP localport=3658 | Out-Null;";
+            if (blocked)
+                script += "Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq '" + python.Replace("'", "''") + "' } | " +
+                          "Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule;";
+            script += "exit 0";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded) {
+                Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+            var p = Process.Start(psi);
+            p.WaitForExit(60000);
+            if (p.HasExited && p.ExitCode == 0) { settings.FirewallDone = true; settings.Save(); }
+        } catch {
+            // the user said no to the administrator prompt
+        }
+        if (python != null && PythonBlocked(python))
+            SetStatus("Windows Firewall still blocks Python on this network, so players outside can't connect.", true);
+    }
+
+    // the python.exe that "py -3" / "python" really runs (firewall rules name the real file)
+    static string RealPython() {
+        string launcher = FindPython();
+        if (launcher == null) return null;
+        try {
+            var psi = new ProcessStartInfo(launcher, (launcher.EndsWith("py.exe", StringComparison.OrdinalIgnoreCase) ? "-3 " : "") +
+                                           "-c \"import sys; print(sys.executable)\"") {
+                UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            using (var p = Process.Start(psi)) {
+                string exe = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit(10000);
+                return File.Exists(exe) ? exe : null;
+            }
+        } catch { return null; }
+    }
+
+    // an enabled inbound Block rule for this program (reading rules needs no administrator rights)
+    static bool PythonBlocked(string exe) {
+        try {
+            var psi = new ProcessStartInfo("netsh.exe", "advfirewall firewall show rule name=all dir=in verbose") {
+                UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            string text;
+            using (var p = Process.Start(psi)) { text = p.StandardOutput.ReadToEnd(); p.WaitForExit(20000); }
+            foreach (string block in text.Split(new[] { "\r\n\r\n" }, StringSplitOptions.RemoveEmptyEntries)) {
+                string program = null, action = null, enabled = null;
+                foreach (string line in block.Split('\n')) {
+                    int c = line.IndexOf(':');
+                    if (c < 0) continue;
+                    string key = line.Substring(0, c).Trim(), value = line.Substring(c + 1).Trim();
+                    if (key == "Program") program = value;
+                    else if (key == "Action") action = value;
+                    else if (key == "Enabled") enabled = value;
+                }
+                if (program != null && action == "Block" && enabled == "Yes" &&
+                    string.Equals(Environment.ExpandEnvironmentVariables(program), exe, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        } catch { }
+        return false;
+    }
+
+    static string Quote(string s) { return s.IndexOf(' ') >= 0 ? "\"" + s + "\"" : s; }
+
+    // Stable per-name Xbox user ID, the same rule as run.ps1: first 11 hex digits of MD5(lower-case name).
+    static string XuidFor(string name) {
+        using (var md5 = MD5.Create()) {
+            byte[] h = md5.ComputeHash(Encoding.UTF8.GetBytes(name.ToLowerInvariant()));
+            return BitConverter.ToString(h).Replace("-", "").Substring(0, 11);
+        }
+    }
+
+    // A value from fifa10.toml's PC SETTINGS block ("key = value" or "key = \"value\""), or null.
+    static string SavedSetting(string key) {
+        string toml = Path.Combine(AppDir.Path, "fifa10.toml");
+        try {
+            if (!File.Exists(toml)) return null;
+            foreach (var raw in File.ReadAllLines(toml)) {
+                string line = raw.Trim();
+                if (line.StartsWith("[")) break;   // top-level keys only
+                int eq = line.IndexOf('=');
+                if (eq > 0 && line.Substring(0, eq).Trim() == key)
+                    return line.Substring(eq + 1).Trim().Trim('"');
+            }
+        } catch { }
+        return null;
+    }
+
+    static bool PcSettingsSaved() {
+        string toml = Path.Combine(AppDir.Path, "fifa10.toml");
+        try { return File.Exists(toml) && File.ReadAllText(toml).Contains("# --- PC SETTINGS"); } catch { return false; }
+    }
+
+    static string ResolveIPv4(string host) {
+        if (string.IsNullOrEmpty(host)) return null;
+        IPAddress ip;
+        if (IPAddress.TryParse(host, out ip)) return ip.AddressFamily == AddressFamily.InterNetwork ? ip.ToString() : null;
+        try {
+            foreach (var a in Dns.GetHostAddresses(host))
+                if (a.AddressFamily == AddressFamily.InterNetwork) return a.ToString();
+        } catch { }
+        return null;
+    }
+
+    // Home network address first (192.168.x, 10.x, 172.16-31.x on an adapter with a gateway), then
+    // other adapters (VPNs such as Radmin VPN / Hamachi) as alternatives.
+    static List<string> LocalAddresses() {
+        var home = new List<string>();
+        var other = new List<string>();
+        try {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces()) {
+                if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                var props = ni.GetIPProperties();
+                foreach (var ua in props.UnicastAddresses) {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    byte[] b = ua.Address.GetAddressBytes();
+                    if (b[0] == 169 && b[1] == 254) continue;  // no DHCP
+                    bool priv = b[0] == 192 && b[1] == 168 || b[0] == 10 || b[0] == 172 && b[1] >= 16 && b[1] <= 31;
+                    if (priv && props.GatewayAddresses.Count > 0) home.Add(ua.Address.ToString());
+                    else other.Add(ua.Address.ToString() + " (" + ni.Name + ")");
+                }
+            }
+        } catch { }
+        home.AddRange(other);
+        return home;
+    }
+
+    static string LanAddress() {
+        var all = LocalAddresses();
+        return all.Count > 0 ? all[0].Split(' ')[0] : null;
+    }
+
+    // ---------------------------------------------------------------- server
+    bool StartServer(string publicIp) {
+        if (serverProcess != null && !serverProcess.HasExited) return true;
+        if (PortInUse(42100)) {
+            serverState.Text = "Server: already running on this PC (port 42100 in use)";
+            serverState.ForeColor = Theme.Green;
+            return true;
+        }
+        string dir = AppDir.Find("server", "server");
+        if (dir == null || !File.Exists(Path.Combine(dir, "blaze_server.py"))) {
+            SetStatus("The server files (server\\blaze_server.py) were not found.", true);
+            return false;
+        }
+        string python = FindPython();
+        if (python == null) { SetStatus("Hosting needs Python 3 (python.org). It was not found.", true); return false; }
+        string args = (python.EndsWith("py.exe", StringComparison.OrdinalIgnoreCase) ? "-3 " : "") + "-u blaze_server.py" +
+                      (publicIp.Length > 0 ? " --public-ip " + publicIp : "");
+        try {
+            var psi = new ProcessStartInfo(python, args) {
+                WorkingDirectory = dir, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true };
+            serverProcess = Process.Start(psi);
+            serverProcess.EnableRaisingEvents = true;
+            serverProcess.OutputDataReceived += OnServerOutput;
+            serverProcess.ErrorDataReceived += OnServerOutput;
+            serverProcess.BeginOutputReadLine();
+            serverProcess.BeginErrorReadLine();
+            serverProcess.Exited += delegate {
+                BeginInvoke((Action)delegate {
+                    serverState.Text = "Server: stopped"; serverState.ForeColor = Theme.Dim; stopServerButton.Visible = false; });
+            };
+            serverState.Text = "Server: running   (players join with " + (LanAddress() ?? "your IP") +
+                               (publicIp.Length > 0 ? " or " + publicIp : "") + ")";
+            serverState.ForeColor = Theme.Green;
+            stopServerButton.Visible = true;
+            logBox.Visible = true;
+            return true;
+        } catch (Exception ex) {
+            SetStatus("Could not start the server: " + ex.Message, true);
+            return false;
+        }
+    }
+
+    void OnServerOutput(object sender, DataReceivedEventArgs e) {
+        if (e.Data == null) return;
+        string line = e.Data;
+        try {
+            BeginInvoke((Action)delegate {
+                if (logBox.TextLength > 60000) logBox.Text = logBox.Text.Substring(30000);
+                logBox.AppendText(line + "\r\n");
+            });
+        } catch { }
+    }
+
+    void StopServer() {
+        try { if (serverProcess != null && !serverProcess.HasExited) serverProcess.Kill(); } catch { }
+    }
+
+    static bool PortInUse(int port) {
+        try {
+            return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port);
+        } catch { return false; }
+    }
+
+    static string FindPython() {
+        foreach (var name in new[] { "py.exe", "python.exe" }) {
+            string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (var d in path.Split(';')) {
+                try {
+                    string p = Path.Combine(d.Trim(), name);
+                    if (File.Exists(p) && p.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0) return p;
+                } catch { }
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- the mod, from the player's files
+    // An installed game carries no EA files: its PlayStation-style mod (button art, wording, the main
+    // menu's Quit to Desktop; with a PS3 copy also EA's PS3 button art and the PS3 tutorial videos) is
+    // built from the player's own game files by modtools\mods\build_mod.py with the bundled Python,
+    // into mods\. Again whenever the game files, the PS3 copy or the builder change (mods\mod_build.txt).
+    static string ModPython { get { return Path.Combine(AppDir.Path, "python", "python.exe"); } }
+    static string ModScript { get { return Path.Combine(AppDir.Path, "modtools", "mods", "build_mod.py"); } }
+    static string ModDir { get { return Path.Combine(AppDir.Path, "mods"); } }
+    static bool ModBuilderPresent { get { return File.Exists(ModPython) && File.Exists(ModScript); } }
+
+    // The folder of a FIFA 10 PS3 copy that holds data0.big: the one given, its USRDIR or PS3_GAME\USRDIR.
+    static string FindPs3UsrDir(string folder) {
+        if (string.IsNullOrEmpty(folder)) return null;
+        foreach (string d in new[] { folder, Path.Combine(folder, "USRDIR"), Path.Combine(folder, "PS3_GAME", "USRDIR") })
+            try { if (File.Exists(Path.Combine(d, "data0.big"))) return d; } catch { }
+        return null;
+    }
+
+    static bool SamePath(string a, string b) {
+        Func<string, string> norm = p => {
+            if (string.IsNullOrEmpty(p)) return "";
+            try { return Path.GetFullPath(p).TrimEnd('\\', '/').ToLowerInvariant(); } catch { return p.ToLowerInvariant(); }
+        };
+        return norm(a) == norm(b);
+    }
+
+    bool ModNeedsBuild() {
+        if (!ModBuilderPresent) return false;
+        var stamp = new Dictionary<string, string>();
+        try {
+            foreach (string line in File.ReadAllLines(Path.Combine(ModDir, "mod_build.txt"))) {
+                int eq = line.IndexOf('=');
+                if (eq > 0) stamp[line.Substring(0, eq)] = line.Substring(eq + 1);
+            }
+        } catch { return true; }
+        string version = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(ModScript), @"BUILDER_VERSION\s*=\s*(\d+)").Groups[1].Value;
+        Func<string, string> get = k => stamp.ContainsKey(k) ? stamp[k] : "";
+        return get("version") != version || !SamePath(get("data"), dataBox.Text.Trim().Trim('"')) ||
+               !SamePath(get("ps3"), FindPs3UsrDir(settings.Ps3Root) ?? "");
+    }
+
+    static string Arg(string s) { return "\"" + s + (s.EndsWith("\\") ? "\\" : "") + "\""; }
+
+    void StartModBuild() {
+        string usr = FindPs3UsrDir(settings.Ps3Root);
+        string args = "-I -B " + Arg(ModScript) + " --data " + Arg(dataBox.Text.Trim().Trim('"')) + " --out " + Arg(ModDir) +
+                      " --work " + Arg(Path.Combine(Path.GetTempPath(), "fifa10_mod_work")) + (usr != null ? " --ps3 " + Arg(usr) : "");
+        var psi = new ProcessStartInfo(ModPython, args) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppDir.Path,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+        psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+        modLog = new List<string> { "python " + args };
+        try {
+            Directory.CreateDirectory(ModDir);
+            modProcess = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            modProcess.OutputDataReceived += (o, e) => { if (e.Data != null) UiPost(() => OnModLine(e.Data)); };
+            modProcess.ErrorDataReceived += (o, e) => { if (e.Data != null) UiPost(() => OnModLine(e.Data)); };
+            modProcess.Exited += (o, e) => UiPost(FinishModBuild);
+            modProcess.Start();
+            modProcess.BeginOutputReadLine();
+            modProcess.BeginErrorReadLine();
+        } catch (Exception ex) {
+            modLog.Add(ex.Message);
+            modProcess = null;
+            modBuilding = true;
+            FinishModBuild();
+            return;
+        }
+        modBuilding = true;
+        isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = playButton.Enabled = false;
+        if (ps3Button != null) ps3Button.Enabled = ps3ClearButton.Enabled = false;
+        extractBar.Fraction = 0.02;
+        extractBar.Visible = true;
+        dataStatus.ForeColor = Theme.Text;
+        dataStatus.Text = "Building the PlayStation-style menus from your game files...";
+        SetStatus("Building the PlayStation-style menus from your game files (once, about a minute" +
+                  (usr != null ? "; longer while the PS3 tutorial videos are copied" : "") + ").", false);
+    }
+
+    void OnModLine(string line) {
+        modLog.Add(line);
+        if (!modBuilding) return;
+        string t = line.Trim();
+        string step = null;
+        double at = -1;
+        if (t == "text:") { step = "the menu text"; at = 0.05; }
+        else if (t == "fonts:") { step = "the fonts"; at = 0.2; }
+        else if (t == "buttons (playstation):") { step = "the PlayStation buttons"; at = 0.25; }
+        else if (t.StartsWith("text (PlayStation tutorial subtitles)")) {
+            step = FindPs3UsrDir(settings.Ps3Root) != null ? "the PS3 tutorial videos" : "the tutorial subtitles"; at = 0.55; }
+        else if (t == "buttons (xbox):") { step = "the Xbox buttons"; at = 0.85; }
+        else if (t.Contains("strings changed")) { step = "done"; at = 1.0; }
+        if (at >= 0) {
+            extractBar.Fraction = at;
+            dataStatus.Text = "Building the PlayStation-style menus from your game files: " + step + "...";
+        }
+    }
+
+    void FinishModBuild() {
+        if (!modBuilding) return;
+        int code = -1;
+        if (modProcess != null) {
+            try { modProcess.WaitForExit(); code = modProcess.ExitCode; } catch { }   // (all output read)
+            modProcess.Dispose();
+            modProcess = null;
+        }
+        modBuilding = false;
+        isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = playButton.Enabled = true;
+        if (ps3Button != null) ps3Button.Enabled = ps3ClearButton.Enabled = true;
+        extractBar.Visible = false;
+        try { File.WriteAllLines(Path.Combine(AppDir.Path, "mod_build.log"), modLog.ToArray(), Encoding.UTF8); } catch { }
+        bool ok = code == 0 && !ModNeedsBuild();
+        ValidateData();
+        if (closeAfterModBuild) { Environment.ExitCode = ok ? 0 : 1; Close(); return; }
+        if (ok) {
+            SetStatus("The PlayStation-style menus are ready.", false);
+            if (playAfterModBuild) { playAfterModBuild = false; OnPlay(this, EventArgs.Empty); }
+            return;
+        }
+        string tail = string.Join("\r\n", modLog.Skip(Math.Max(0, modLog.Count - 6)).ToArray());
+        var r = MessageBox.Show(this, "Building the PlayStation-style menus from your game files didn't work:\r\n\r\n" + tail +
+                                "\r\n\r\n(The whole report is in mod_build.log.) Play with the game's original menus this time?",
+                                "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        bool play = playAfterModBuild;
+        playAfterModBuild = false;
+        if (r == DialogResult.Yes) {
+            skipModThisRun = true;
+            if (play) OnPlay(this, EventArgs.Empty);
+        } else {
+            SetStatus("The PlayStation-style menus weren't built (see mod_build.log).", true);
+        }
+    }
+
+    // (testing: "FIFA 10 Launcher.exe" --build-mod builds the mod with the saved settings, then exits)
+    public void BuildModAndExit() {
+        Shown += delegate {
+            if (!ModNeedsBuild()) { Environment.ExitCode = ModBuilderPresent ? 0 : 2; Close(); return; }
+            closeAfterModBuild = true;
+            StartModBuild();
+            if (!modBuilding) Close();
+        };
+    }
+
+    void UpdatePs3Label() {
+        if (ps3Label == null) return;
+        string usr = FindPs3UsrDir(settings.Ps3Root);
+        if (usr != null) {
+            ps3Label.Text = "PS3 copy: " + settings.Ps3Root;
+            ps3Label.ForeColor = Theme.Green;
+        } else {
+            ps3Label.Text = settings.Ps3Root.Length > 0 ? "PS3 copy not found: " + settings.Ps3Root
+                                                         : "Optional: your FIFA 10 PS3 copy adds EA's PS3 button art and tutorial videos";
+            ps3Label.ForeColor = settings.Ps3Root.Length > 0 ? Theme.Red : Theme.Dim;
+        }
+        ps3ClearButton.Visible = settings.Ps3Root.Length > 0;
+    }
+
+    void SetPs3Root(string folder) {
+        settings.Ps3Root = folder;
+        settings.Save();
+        UpdatePs3Label();
+        if (ModNeedsBuild() && ValidateData())
+            SetStatus("The PlayStation-style menus are rebuilt " + (folder.Length > 0 ? "with your PS3 copy" : "without the PS3 copy") +
+                      " when you press Play.", false);
+    }
+
+    void OnPs3(object sender, EventArgs e) {
+        using (var dlg = new FolderBrowserDialog()) {
+            dlg.Description = "Select your FIFA 10 PS3 copy: its folder with PS3_GAME (or PS3_GAME\\USRDIR). " +
+                              "EA's PS3 button art and the PS3 tutorial videos are taken from it.";
+            dlg.ShowNewFolderButton = false;
+            if (Directory.Exists(settings.Ps3Root)) dlg.SelectedPath = settings.Ps3Root;
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            if (FindPs3UsrDir(dlg.SelectedPath) == null) {
+                MessageBox.Show(this, "That folder isn't a FIFA 10 PS3 copy (no data0.big in it, in USRDIR or in PS3_GAME\\USRDIR).\r\n\r\n" +
+                                "Choose the folder that holds PS3_GAME, from a PS3 copy of FIFA 10.",
+                                "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            SetPs3Root(dlg.SelectedPath);
+        }
+    }
+
+    // ---------------------------------------------------------------- ISO extraction
+    // The disc this port is recompiled from, FIFA Soccer 10 (USA): another version's code differs, and
+    // the recompiled game can't run it.
+    const string KnownDefaultXexSha1 = "2d7fe58bb8be6553bdd4d70a33c1bb88227ca3c7";
+    const string KnownDllXexSha1 = "e6df51f65207560304cfd8631bfcf85d820e6a0e";
+
+    static bool IsIsoPath(string p) {
+        return p.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && File.Exists(p);
+    }
+
+    static string Gb(long bytes) { return (bytes / 1e9).ToString("0.0") + " GB"; }
+
+    void OnIso(object sender, EventArgs e) {
+        using (var dlg = new OpenFileDialog()) {
+            dlg.Title = "Select your FIFA 10 disc image";
+            dlg.Filter = "Xbox 360 disc image (*.iso)|*.iso|All files (*.*)|*.*";
+            string current = dataBox.Text.Trim().Trim('"');
+            if (IsIsoPath(current)) dlg.FileName = current;
+            else dlg.InitialDirectory = AppDir.Path;
+            if (dlg.ShowDialog(this) == DialogResult.OK) StartIsoExtract(dlg.FileName);
+        }
+    }
+
+    void EnableIsoDrop(Control c) {
+        c.AllowDrop = true;
+        c.DragEnter += (s, e) => { e.Effect = DroppedIso(e) != null && !extracting ? DragDropEffects.Copy : DragDropEffects.None; };
+        c.DragDrop += (s, e) => { string p = DroppedIso(e); if (p != null) StartIsoExtract(p); };
+        foreach (Control child in c.Controls) EnableIsoDrop(child);
+    }
+
+    static string DroppedIso(DragEventArgs e) {
+        var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
+        return paths != null && paths.Length == 1 && IsIsoPath(paths[0]) ? paths[0] : null;
+    }
+
+    void StartIsoExtract(string iso) {
+        if (extracting) return;
+        bool thenPlay = playAfterExtract;
+        playAfterExtract = false;
+        XboxIso image = null;
+        List<XboxIso.Entry> files;
+        try {
+            image = XboxIso.Open(iso);
+            if (image == null) {
+                MessageBox.Show(this, Path.GetFileName(iso) + " isn't an Xbox 360 disc image.", "FIFA 10 Launcher",
+                                MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            files = image.Files();
+        } catch (Exception ex) {
+            if (image != null) image.Dispose();
+            MessageBox.Show(this, "Couldn't read " + Path.GetFileName(iso) + ":\r\n" + ex.Message, "FIFA 10 Launcher",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        bool started = false;
+        try {
+            Func<string, XboxIso.Entry> find = name => files.FirstOrDefault(f => string.Equals(f.Path, name, StringComparison.OrdinalIgnoreCase));
+            XboxIso.Entry exe = find("default.xex"), dll = find("fifadllzf.xex"), data0 = find("data0.big");
+            if (exe == null || dll == null || data0 == null) {
+                MessageBox.Show(this, Path.GetFileName(iso) + " isn't a FIFA 10 disc (no default.xex, fifadllzf.xex and data0.big on it).",
+                                "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (XboxIso.Sha1(image.ReadFile(exe)) != KnownDefaultXexSha1 || XboxIso.Sha1(image.ReadFile(dll)) != KnownDllXexSha1) {
+                var r = MessageBox.Show(this, "This is a different version of FIFA 10 than the one this port was made from " +
+                                        "(FIFA Soccer 10, USA disc). Its game code differs, so it will most likely not start.\r\n\r\n" +
+                                        "Extract it anyway?", "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (r != DialogResult.Yes) return;
+            }
+            // (the console's system update is not part of the game)
+            files = files.Where(f => !f.Path.StartsWith("$SystemUpdate\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            long total = files.Sum(f => f.Size);
+
+            string dest = Path.Combine(AppDir.Path, "game");
+            var where = MessageBox.Show(this, "Extract the game files (" + Gb(total) + ") into\r\n\r\n    " + dest + "\r\n\r\n" +
+                                        "Yes: extract them there.\r\nNo: choose another folder.",
+                                        "FIFA 10 Launcher", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (where == DialogResult.Cancel) return;
+            if (where == DialogResult.No) {
+                using (var dlg = new FolderBrowserDialog()) {
+                    dlg.Description = "Choose a folder for the FIFA 10 game files (" + Gb(total) + ")";
+                    dlg.ShowNewFolderButton = true;
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    dest = dlg.SelectedPath;
+                }
+            }
+            // room for what isn't there yet (an earlier, stopped extraction's files are kept)
+            long needed = 0;
+            foreach (var f in files) {
+                string path = Path.Combine(dest, f.Path);
+                if (!(File.Exists(path) && new FileInfo(path).Length == f.Size)) needed += f.Size;
+            }
+            try {
+                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace;
+                if (free < needed + (64L << 20)) {
+                    MessageBox.Show(this, "Not enough free space on that drive: the game files need " + Gb(needed) +
+                                    ", and " + Gb(free) + " is free.", "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            } catch { }   // (a network path: no free space figure; the copy reports a full disk)
+
+            extracting = true;
+            cancelExtract = false;
+            isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = false;
+            extractBar.Fraction = 0;
+            extractBar.Visible = true;
+            dataStatus.ForeColor = Theme.Text;
+            dataStatus.Text = "Extracting the game files...";
+            SetStatus("Extracting FIFA 10 from " + Path.GetFileName(iso) + ". This takes a few minutes, once.", false);
+            var img = image;
+            var list = files;
+            string target = dest;
+            extractThread = new System.Threading.Thread(() => ExtractFiles(img, list, target, total)) { IsBackground = true };
+            extractThread.Start();
+            started = true;
+            playAfterExtract = thenPlay;
+        } finally {
+            if (!started) image.Dispose();
+        }
+    }
+
+    // (extraction thread) Each file goes to <name>.part, renamed when complete: a stopped run leaves
+    // no half files, and the next one skips what is already there.
+    void ExtractFiles(XboxIso image, List<XboxIso.Entry> files, string dest, long total) {
+        string error = null;
+        bool complete = false;
+        long copied = 0;
+        var lastReport = DateTime.MinValue;
+        try {
+            foreach (var f in files) {
+                string path = Path.Combine(dest, f.Path);
+                if (File.Exists(path) && new FileInfo(path).Length == f.Size) { copied += f.Size; continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string part = path + ".part";
+                bool finished;
+                using (var output = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)) {
+                    string name = f.Path;
+                    finished = image.CopyFile(f, output, n => {
+                        copied += n;
+                        if ((DateTime.UtcNow - lastReport).TotalMilliseconds < 150) return;
+                        lastReport = DateTime.UtcNow;
+                        long c = copied;
+                        UiPost(() => ShowExtractProgress(name, c, total));
+                    }, () => cancelExtract);
+                }
+                if (!finished) { try { File.Delete(part); } catch { } break; }
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(part, path);
+            }
+            complete = !cancelExtract;
+        } catch (Exception ex) {
+            error = ex is IOException && (Marshal.GetHRForException(ex) & 0xFFFF) == 112 ? "The drive is full." : ex.Message;
+        } finally {
+            image.Dispose();
+        }
+        UiPost(() => FinishExtract(dest, complete, error));
+    }
+
+    void UiPost(Action a) {
+        try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }   // (the launcher closing meanwhile)
+    }
+
+    void ShowExtractProgress(string file, long copied, long total) {
+        if (!extracting) return;
+        extractBar.Fraction = total > 0 ? (double)copied / total : 0;
+        dataStatus.Text = "Extracting: " + Gb(copied) + " of " + Gb(total) + " (" + (int)(extractBar.Fraction * 100) + "%)   " + file;
+    }
+
+    void FinishExtract(string dest, bool complete, string error) {
+        extracting = false;
+        if (!complete) playAfterExtract = false;
+        isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = true;
+        extractBar.Visible = false;
+        if (complete) {
+            dataBox.Text = dest;
+            settings.DataRoot = dest;
+            settings.Save();
+            SetStatus("FIFA 10 is ready. Press Play. (The launcher uses the extracted files: you can keep or delete the ISO.)", false);
+            if (playAfterExtract) {
+                playAfterExtract = false;
+                ValidateData();
+                OnPlay(this, EventArgs.Empty);
+                return;
+            }
+        } else if (error != null) {
+            SetStatus("Extracting stopped: " + error, true);
+            MessageBox.Show(this, "Extracting the game files stopped:\r\n" + error + "\r\n\r\nChoosing the ISO again continues where it stopped.",
+                            "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        } else {
+            SetStatus("Extracting stopped. Choosing the ISO again continues where it stopped.", false);
+        }
+        ValidateData();
+    }
+
+    void SetStatus(string text, bool error) {
+        statusLabel.Text = text;
+        statusLabel.ForeColor = error ? Theme.Red : Theme.Dim;
+    }
+
+    // ---------------------------------------------------------------- Discord
+    void InitDiscord() {
+        string id = settings.DiscordAppId;
+        if (string.IsNullOrEmpty(id) || id == "off") {
+            discordState.Text = string.IsNullOrEmpty(id) ? "Discord: no application id" : "";
+            return;
+        }
+        DiscordIpc.Register(id);
+        discord = new DiscordIpc(id, this);
+        discord.ConnectionChanged += c => {
+            discordState.Text = c ? "● Discord connected" + (discord.UserName != null ? " (" + discord.UserName + ")" : "") : "Discord not running";
+            discordState.ForeColor = c ? Theme.Green : Theme.Dim;
+        };
+        discord.Join += OnDiscordJoin;
+        discord.JoinRequest += (userId, name) => {
+            var toast = new JoinRequestToast(name, ok => { if (discord != null) discord.AnswerJoinRequest(userId, ok); });
+            toast.Show();
+        };
+        discordState.Text = "Discord not running";
+        statusTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+        statusTimer.Tick += delegate { PollServerStatus(); };
+        statusTimer.Start();
+        UpdateDiscord();
+    }
+
+    bool GameRunning() { return gameProcess != null && !gameProcess.HasExited; }
+
+    // asks the server what this player is doing (in the background)
+    void PollServerStatus() {
+        if (discord == null || !GameRunning() || gameMode == "offline" || gameServerIp == null) return;
+        string ip = gameServerIp;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            var st = ServerStatus.Query(ip);
+            try { BeginInvoke((Action)delegate { if (st != null) lastStatus = st; UpdateDiscord(); }); } catch { }
+        });
+    }
+
+    void UpdateDiscord() {
+        if (discord == null) return;
+        if (!GameRunning()) { discord.SetActivity(null); return; }
+        var a = new Dictionary<string, object> {
+            { "timestamps", new Dictionary<string, object> { { "start", gameStartUnix } } },
+            { "assets", new Dictionary<string, object> { { "large_image", "fifa10" }, { "large_text", "FIFA 10" } } },
+        };
+        if (gameMode == "offline") {
+            a["details"] = "Playing offline";
+        } else {
+            a["details"] = gameMode == "host" ? "Hosting online games" : "Playing online";
+            var me = lastStatus != null ? lastStatus.Find(settings.Username) : null;
+            string vs = me != null && me.Vs.Length > 0 ? " vs " + string.Join(", ", me.Vs) : "";
+            a["state"] = me == null ? "In the online menus"
+                       : me.State == "match" ? "In a match" + vs
+                       : me.State == "lobby" ? "Starting a match" + vs
+                       : me.State == "searching" ? "Looking for an opponent"
+                       : "In the online menus";
+            if (joinSecret != null) {
+                // party: everyone on this server; Discord shows "(1 of 2)" and Ask to Join / invites
+                int n = Math.Max(1, lastStatus != null ? lastStatus.Players.Count : 1);
+                a["party"] = new Dictionary<string, object> {
+                    { "id", "fifa10-" + joinSecret.GetHashCode().ToString("x8") },
+                    { "size", new object[] { n, Math.Max(2, n) } } };
+                a["secrets"] = new Dictionary<string, object> { { "join", joinSecret } };
+            }
+        }
+        discord.SetActivity(a);
+    }
+
+    // A friend's invite was accepted (or Join clicked) in Discord: join their server.
+    void OnDiscordJoin(string secret) {
+        if (!secret.StartsWith(DiscordIpc.SecretPrefix)) return;
+        string addr = secret.Substring(DiscordIpc.SecretPrefix.Length).Trim();
+        if (addr.Length == 0) return;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+        if (GameRunning()) {
+            if (gameMode == "join" && string.Equals(settings.ServerAddress, addr, StringComparison.OrdinalIgnoreCase)) return;
+            var r = MessageBox.Show(this, "Join the FIFA 10 game at " + addr + "?\r\n\r\nFIFA 10 will restart to connect.",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+            try { gameProcess.Kill(); gameProcess.WaitForExit(5000); } catch { }
+        }
+        mode = "join";
+        serverBox.Text = addr;
+        UpdateMode();
+        SetStatus("Joining " + addr + " from Discord ...", false);
+        OnPlay(this, EventArgs.Empty);
+    }
+
+    void OnClosing(object sender, FormClosingEventArgs e) {
+        if (serverProcess != null && !serverProcess.HasExited) {
+            var r = MessageBox.Show(this, "Closing the launcher stops your server. Players connected to it will be disconnected.\r\n\r\nClose anyway?",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) { e.Cancel = true; return; }
+            StopServer();
+        }
+        if (modBuilding && !closeAfterModBuild) {
+            var r = MessageBox.Show(this, "The PlayStation-style menus are still being built. Stop?\r\n\r\n" +
+                                    "They are built again the next time you press Play.",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) { e.Cancel = true; return; }
+            try { if (modProcess != null && !modProcess.HasExited) modProcess.Kill(); } catch { }
+        }
+        if (extracting) {
+            var r = MessageBox.Show(this, "The game files are still being extracted. Stop?\r\n\r\n" +
+                                    "What is done so far is kept: choosing the ISO again continues where it stopped.",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) { e.Cancel = true; return; }
+            cancelExtract = true;
+            if (extractThread != null) extractThread.Join(5000);
+        }
+        if (statusTimer != null) statusTimer.Stop();
+        if (discord != null) { discord.Dispose(); discord = null; }
+        Upnp.ClosePorts();
+        settings.DataRoot = dataBox.Text.Trim().Trim('"');
+        settings.Username = userBox.Text.Trim();
+        settings.Mode = CurrentMode();
+        settings.ServerAddress = serverBox.Text.Trim();
+        settings.PublicIp = publicBox.Text.Trim();
+        settings.Save();
+    }
+}
+
+// ------------------------------------------------------------------------------------ UPnP
+// Opens the host's ports on the router with a small built-in UPnP client and reads the router's
+// internet address; the mappings are removed again when the launcher closes. Windows' own client
+// (HNetCfg.NATUPnP) is not used: it finds nothing when the network is set to "Public", because
+// Windows then turns network discovery off. Asking the default gateway directly works either way.
+static class Upnp {
+    static readonly int[] TcpPorts = { 42100, 10041 };
+    static readonly int[] UdpPorts = { 3658 };
+    static readonly List<Tuple<int, string>> opened = new List<Tuple<int, string>>();
+    static string controlUrl, serviceType;   // the router's WAN connection service, once found
+
+    // gateways of the adapter that owns lanIp first, then every other IPv4 gateway
+    static List<IPAddress> Gateways(string lanIp) {
+        var first = new List<IPAddress>();
+        var rest = new List<IPAddress>();
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces()) {
+            if (nic.OperationalStatus != OperationalStatus.Up) continue;
+            IPInterfaceProperties p;
+            try { p = nic.GetIPProperties(); } catch { continue; }
+            bool owns = p.UnicastAddresses.Any(a => a.Address.ToString() == lanIp);
+            foreach (var g in p.GatewayAddresses) {
+                if (g.Address.AddressFamily != AddressFamily.InterNetwork || g.Address.Equals(IPAddress.Any)) continue;
+                (owns ? first : rest).Add(g.Address);
+            }
+        }
+        return first.Concat(rest).Distinct().ToList();
+    }
+
+    // SSDP M-SEARCH sent straight to each gateway and to the multicast group; returns description URLs
+    static List<string> Discover(string lanIp) {
+        var found = new List<string>();
+        var targets = Gateways(lanIp).Select(g => new IPEndPoint(g, 1900)).ToList();
+        targets.Add(new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900));
+        using (var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0))) {
+            udp.Client.ReceiveTimeout = 2500;
+            foreach (string st in new[] { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+                                          "urn:schemas-upnp-org:device:InternetGatewayDevice:2" }) {
+                byte[] msg = Encoding.ASCII.GetBytes("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n" +
+                    "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: " + st + "\r\n\r\n");
+                foreach (var t in targets) { try { udp.Send(msg, msg.Length, t); } catch { } }
+            }
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline) {
+                IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                byte[] data;
+                try { data = udp.Receive(ref from); } catch { break; }
+                foreach (string line in Encoding.ASCII.GetString(data).Split('\n')) {
+                    int c = line.IndexOf(':');
+                    if (c > 0 && line.Substring(0, c).Trim().Equals("LOCATION", StringComparison.OrdinalIgnoreCase)) {
+                        string url = line.Substring(c + 1).Trim();
+                        if (!found.Contains(url)) found.Add(url);
+                    }
+                }
+                if (found.Count > 0) {   // collect late extra replies briefly, then stop
+                    var soon = DateTime.UtcNow.AddMilliseconds(400);
+                    if (soon < deadline) deadline = soon;
+                }
+            }
+        }
+        return found;
+    }
+
+    static string Http(string url, string soapAction, string body) {
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Timeout = req.ReadWriteTimeout = 5000;
+        req.Proxy = null;
+        if (soapAction != null) {
+            req.Method = "POST";
+            req.ContentType = "text/xml; charset=\"utf-8\"";
+            req.Headers.Add("SOAPAction", "\"" + soapAction + "\"");
+            byte[] b = Encoding.UTF8.GetBytes(body);
+            req.ContentLength = b.Length;
+            using (var s = req.GetRequestStream()) s.Write(b, 0, b.Length);
+        }
+        try {
+            using (var resp = req.GetResponse())
+            using (var r = new StreamReader(resp.GetResponseStream())) return r.ReadToEnd();
+        } catch (WebException ex) {
+            // SOAP faults come back as HTTP 500 with the error inside
+            if (ex.Response == null) throw;
+            using (var r = new StreamReader(ex.Response.GetResponseStream()))
+                throw new InvalidOperationException(Tag(r.ReadToEnd(), "errorDescription") ?? ex.Message);
+        }
+    }
+
+    static string Tag(string xml, string name) {
+        var m = System.Text.RegularExpressions.Regex.Match(xml, "<(?:\\w+:)?" + name + ">([^<]*)<");
+        return m.Success ? m.Groups[1].Value.Trim() : null;
+    }
+
+    // finds the WANIPConnection / WANPPPConnection service in a device description
+    static bool FindService(string location) {
+        string xml = Http(location, null, null);
+        foreach (System.Text.RegularExpressions.Match s in
+                 System.Text.RegularExpressions.Regex.Matches(xml, "<service>([\\s\\S]*?)</service>")) {
+            string type = Tag(s.Groups[1].Value, "serviceType");
+            string ctl = Tag(s.Groups[1].Value, "controlURL");
+            if (type == null || ctl == null) continue;
+            if (!type.Contains(":WANIPConnection:") && !type.Contains(":WANPPPConnection:")) continue;
+            string baseUrl = Tag(xml, "URLBase");
+            Uri root = new Uri(string.IsNullOrEmpty(baseUrl) ? location : baseUrl);
+            controlUrl = new Uri(root, ctl).ToString();
+            serviceType = type;
+            return true;
+        }
+        return false;
+    }
+
+    static string Soap(string action, string args) {
+        string body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action + " xmlns:u=\"" +
+            serviceType + "\">" + args + "</u:" + action + "></s:Body></s:Envelope>";
+        return Http(controlUrl, serviceType + "#" + action, body);
+    }
+
+    static void Add(int port, string proto, string lanIp) {
+        string common = "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + port + "</NewExternalPort><NewProtocol>" +
+            proto + "</NewProtocol><NewInternalPort>" + port + "</NewInternalPort><NewInternalClient>" + lanIp +
+            "</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>FIFA 10 Server</NewPortMappingDescription>";
+        try {
+            Soap("AddPortMapping", common + "<NewLeaseDuration>0</NewLeaseDuration>");
+        } catch (InvalidOperationException) {
+            // some routers only take timed leases; a week is plenty (they are removed on exit anyway)
+            Soap("AddPortMapping", common + "<NewLeaseDuration>604800</NewLeaseDuration>");
+        }
+        // Some routers answer OK and then store nothing (seen on this project's own router), so look it up.
+        string entry;
+        try {
+            entry = Soap("GetSpecificPortMappingEntry", "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + port +
+                         "</NewExternalPort><NewProtocol>" + proto + "</NewProtocol>");
+        } catch (InvalidOperationException) {
+            throw new InvalidOperationException("router said OK but did not open it");
+        }
+        string client = Tag(entry, "NewInternalClient");
+        if (client != null && client != lanIp)
+            throw new InvalidOperationException("already forwarded to " + client);
+    }
+
+    static void Remove(int port, string proto) {
+        Soap("DeletePortMapping", "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + port +
+             "</NewExternalPort><NewProtocol>" + proto + "</NewProtocol>");
+    }
+
+    public static bool OpenPorts(string lanIp, out string externalIp, out string why) {
+        externalIp = null;
+        why = null;
+        if (string.IsNullOrEmpty(lanIp)) { why = "No network connection"; return false; }
+        try {
+            if (controlUrl == null) {
+                foreach (string loc in Discover(lanIp)) {
+                    try { if (FindService(loc)) break; } catch { }
+                }
+                if (controlUrl == null) { why = "Router did not answer UPnP"; return false; }
+            }
+            try { externalIp = Tag(Soap("GetExternalIPAddress", ""), "NewExternalIPAddress"); } catch { }
+            if (externalIp == "") externalIp = null;
+            bool all = true;
+            string firstError = null;
+            foreach (var entry in TcpPorts.Select(p => Tuple.Create(p, "TCP")).Concat(UdpPorts.Select(p => Tuple.Create(p, "UDP")))) {
+                try {
+                    Add(entry.Item1, entry.Item2, lanIp);
+                    lock (opened) if (!opened.Contains(entry)) opened.Add(entry);
+                } catch (Exception ex) {
+                    all = false;
+                    if (firstError == null) firstError = entry.Item2 + " " + entry.Item1 + ": " + ex.Message;
+                }
+            }
+            if (!all) why = "Router refused " + firstError;
+            return all;
+        } catch (Exception ex) {
+            why = "UPnP failed (" + ex.Message + ")";
+            return false;
+        }
+    }
+
+    public static void ClosePorts() {
+        lock (opened) {
+            if (controlUrl != null) foreach (var e in opened) { try { Remove(e.Item1, e.Item2); } catch { } }
+            opened.Clear();
+        }
+    }
+}
+
+}  // namespace Fifa10Launcher
