@@ -12,21 +12,36 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
+[assembly: AssemblyTitle("FIFA 10 Launcher")]
+[assembly: AssemblyDescription("Launcher for FIFA 10 PC, an unofficial open-source recompiled PC port of FIFA 10 (Xbox 360)")]
+[assembly: AssemblyProduct("FIFA 10 PC")]
+[assembly: AssemblyCompany("FIFA 10 PC project")]
+[assembly: AssemblyCopyright("Open source: https://github.com/Chrs2324/FIFA10Recomp")]
+[assembly: AssemblyVersion(Fifa10Launcher.BuildInfo.Version)]
+[assembly: AssemblyFileVersion(Fifa10Launcher.BuildInfo.Version)]
+
 namespace Fifa10Launcher {
 
 static class Program {
     [STAThread]
-    static void Main() {
+    static int Main(string[] args) {
+        // (the launcher itself, run as administrator by EnsureFirewallRules: set up Windows Firewall, then exit)
+        if (args.Length >= 1 && args[0] == "--firewall") return Firewall.Setup(args.Length >= 2 ? args[1] : "");
+        // (testing the updater without the window: see Updater.cs)
+        if (args.Length >= 1 && args[0] == "--update") return Updater.RunUnattended();
+        if (Updater.Installed) Updater.CleanUpAfterStart();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var form = new LauncherForm();
         if (Environment.GetCommandLineArgs().Any(a => a == "--build-mod")) form.BuildModAndExit();
         Application.Run(form);
+        return 0;
     }
 }
 
@@ -40,6 +55,8 @@ class LauncherSettings {
     public string PublicIp = "";
     public bool FirewallDone = false;
     public string Renderer = "regpu";     // regpu (default) | xenos (launcher.ini renderer=)
+    public bool CheckUpdates = true;      // installed copies: look for a newer release on start (Updater.cs)
+    public string UpdatedTo = "";         // the release tag the last update installed
     // 2: ReGPU is the default renderer. Launchers before it saved "renderer=xenos" (and the game's
     // PC SETTINGS screen gpu_plugin = "xenos") whether or not anyone chose it: see MigrateToRegpu.
     public const int CurrentVersion = 2;
@@ -69,6 +86,8 @@ class LauncherSettings {
                 else if (k == "firewall") s.FirewallDone = v == "1";
                 else if (k == "discord_app_id" && v.Length > 0) s.DiscordAppId = v;
                 else if (k == "renderer" && v.Length > 0) s.Renderer = v;
+                else if (k == "check_updates") s.CheckUpdates = v != "0";
+                else if (k == "updated_to") s.UpdatedTo = v;
                 else if (k == "settings_version") int.TryParse(v, out s.Version);
             }
         } catch { }
@@ -109,7 +128,8 @@ class LauncherSettings {
                 "server_address=" + ServerAddress, "public_ip=" + PublicIp, "firewall=" + (FirewallDone ? "1" : "0"),
                 // only written when it differs from the built-in id (so a new build's id applies)
                 "discord_app_id=" + (DiscordAppId != BuiltInDiscordAppId ? DiscordAppId : ""),
-                "renderer=" + Renderer, "settings_version=" + CurrentVersion }, Encoding.UTF8);
+                "renderer=" + Renderer, "check_updates=" + (CheckUpdates ? "1" : "0"), "updated_to=" + UpdatedTo,
+                "settings_version=" + CurrentVersion }, Encoding.UTF8);
         } catch { }
     }
 }
@@ -252,6 +272,13 @@ class LauncherForm : Form {
     string gameMode, gameServerIp, joinSecret;
     string joinCheckedFor;  // a server that failed the reachability check: the next Play joins anyway
     long gameStartUnix;
+    // updates (installed copies: see Updater.cs)
+    Label updateLabel;
+    FlatButton updateButton;
+    CheckBox updateCheck;
+    UpdateInfo pendingUpdate;
+    volatile bool updating, cancelUpdate;
+    bool restartAfterClose;
 
     public LauncherForm() {
         Theme.LoadFonts();
@@ -269,7 +296,8 @@ class LauncherForm : Form {
         LoadIntoUi();
         HandleCreated += delegate { InitDiscord(); };
         FormClosing += OnClosing;
-        Shown += delegate { ActiveControl = playButton; };
+        FormClosed += delegate { if (restartAfterClose) StartNewLauncher(); };
+        Shown += delegate { ActiveControl = playButton; ShowUpdateState(); };
     }
 
     // ---------------------------------------------------------------- layout
@@ -279,6 +307,22 @@ class LauncherForm : Form {
         discordState = new Label { Location = new Point(470, 14), Size = new Size(236, 20), TextAlign = ContentAlignment.MiddleRight,
                                    BackColor = Color.Transparent, ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) };
         header.Controls.Add(discordState);
+        if (Updater.Installed) {
+            updateLabel = new Label { Location = new Point(300, 36), Size = new Size(406, 20), TextAlign = ContentAlignment.MiddleRight,
+                                      BackColor = Color.Transparent, ForeColor = Theme.Dim, Font = Theme.Medium(9f) };
+            updateButton = new FlatButton("UPDATE", true) { Location = new Point(586, 58), Size = new Size(120, 26),
+                                                             Font = Theme.Heavy(9.5f), Visible = false };
+            updateButton.Click += OnUpdate;
+            updateCheck = new CheckBox { Text = "Check for updates", AutoSize = true, Checked = settings.CheckUpdates,
+                                         BackColor = Color.Transparent, ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) };
+            updateCheck.Location = new Point(706 - updateCheck.PreferredSize.Width, 87);
+            updateCheck.CheckedChanged += delegate {
+                settings.CheckUpdates = updateCheck.Checked;
+                settings.Save();
+                ShowUpdateState();
+            };
+            header.Controls.AddRange(new Control[] { updateLabel, updateButton, updateCheck });
+        }
         Controls.Add(header);
 
         int x = 24, w = 672, y = 124;
@@ -567,15 +611,10 @@ class LauncherForm : Form {
                 // Without UPnP the router can't say whether it is reachable: look at the route out instead
                 string nat = mapped ? null : NatDiagnosis();
                 // ... nor tell us the internet address, which the server hands to remote players and which
-                // is the address to share: ask a "what is my IP" service, as the Detect button does.
+                // is the address to share: ask a STUN server, as the Detect button does.
                 if (pub.Length == 0 && (external == null || !IsPublic(external))) {
-                    try {
-                        System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;  // TLS 1.2
-                        using (var wc = new WebClient()) {
-                            string ip = wc.DownloadString("https://api.ipify.org").Trim();
-                            if (IsPublic(ip)) external = ip;
-                        }
-                    } catch { }
+                    string ip = Stun.PublicAddress();
+                    if (ip != null && IsPublic(ip)) external = ip;
                 }
                 BeginInvoke((Action)delegate {
                     ShowUpnpResult(mapped, external, why);
@@ -655,15 +694,10 @@ class LauncherForm : Form {
             string routerWan, why;
             bool mapped = Upnp.OpenPorts(lan, out routerWan, out why);
             string pub = routerWan != null && IsPublic(routerWan) ? routerWan : null;
-            // The router did not say: ask a public "what is my IP" service (only when Detect is clicked).
+            // The router did not say: ask a STUN server (only when Detect is clicked).
             if (pub == null) {
-                try {
-                    System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072;  // TLS 1.2
-                    using (var wc = new WebClient()) {
-                        string ip = wc.DownloadString("https://api.ipify.org").Trim();
-                        if (IsPublic(ip)) pub = ip;
-                    }
-                } catch { }
+                string ip = Stun.PublicAddress();
+                if (ip != null && IsPublic(ip)) pub = ip;
             }
             BeginInvoke((Action)delegate {
                 detectButton.Enabled = true;
@@ -774,34 +808,25 @@ class LauncherForm : Form {
         return true;
     }
 
-    // Windows Firewall: allow the server's ports in (once; asks for administrator rights).
-    // Opens the server ports in Windows Firewall (one administrator prompt). Also removes "Block" rules for
-    // the Python that runs the server: Windows creates those when its "allow Python on the network" prompt
-    // is answered with only Private ticked, and a Block rule beats every Allow rule, so on a network that
-    // Windows calls Public nobody from outside could connect.
+    // Windows Firewall: opens the server's ports (once; one administrator prompt) and switches off the
+    // "Block" rules Windows may have made for the Python that runs the server (see Firewall.Blocked).
+    // The changes are made by this launcher itself, started again as administrator with --firewall
+    // (Firewall.Setup, through Windows Firewall's own API).
     void EnsureFirewallRules() {
         string python = RealPython();
-        bool blocked = python != null && PythonBlocked(python);
+        bool blocked = python != null && Firewall.Blocked(python);
         if (settings.FirewallDone && !blocked) return;
         try {
-            string script =
-                "netsh advfirewall firewall delete rule name='FIFA 10 Server' | Out-Null;" +
-                "netsh advfirewall firewall add rule name='FIFA 10 Server' dir=in action=allow protocol=TCP localport=42100,10041 | Out-Null;" +
-                "netsh advfirewall firewall add rule name='FIFA 10 Server' dir=in action=allow protocol=UDP localport=3658 | Out-Null;";
-            if (blocked)
-                script += "Get-NetFirewallApplicationFilter | Where-Object { $_.Program -eq '" + python.Replace("'", "''") + "' } | " +
-                          "Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule;";
-            script += "exit 0";
-            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-            var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded) {
-                Verb = "runas", UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
-            var p = Process.Start(psi);
-            p.WaitForExit(60000);
-            if (p.HasExited && p.ExitCode == 0) { settings.FirewallDone = true; settings.Save(); }
+            var psi = new ProcessStartInfo(Application.ExecutablePath, "--firewall " + Quote(blocked ? python : "\"\"")) {
+                Verb = "runas", UseShellExecute = true, WorkingDirectory = AppDir.Path };
+            using (var p = Process.Start(psi)) {
+                p.WaitForExit(60000);
+                if (p.HasExited && p.ExitCode == 0) { settings.FirewallDone = true; settings.Save(); }
+            }
         } catch {
             // the user said no to the administrator prompt
         }
-        if (python != null && PythonBlocked(python))
+        if (python != null && Firewall.Blocked(python))
             SetStatus("Windows Firewall still blocks Python on this network, so players outside can't connect.", true);
     }
 
@@ -819,31 +844,6 @@ class LauncherForm : Form {
                 return File.Exists(exe) ? exe : null;
             }
         } catch { return null; }
-    }
-
-    // an enabled inbound Block rule for this program (reading rules needs no administrator rights)
-    static bool PythonBlocked(string exe) {
-        try {
-            var psi = new ProcessStartInfo("netsh.exe", "advfirewall firewall show rule name=all dir=in verbose") {
-                UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
-            string text;
-            using (var p = Process.Start(psi)) { text = p.StandardOutput.ReadToEnd(); p.WaitForExit(20000); }
-            foreach (string block in text.Split(new[] { "\r\n\r\n" }, StringSplitOptions.RemoveEmptyEntries)) {
-                string program = null, action = null, enabled = null;
-                foreach (string line in block.Split('\n')) {
-                    int c = line.IndexOf(':');
-                    if (c < 0) continue;
-                    string key = line.Substring(0, c).Trim(), value = line.Substring(c + 1).Trim();
-                    if (key == "Program") program = value;
-                    else if (key == "Action") action = value;
-                    else if (key == "Enabled") enabled = value;
-                }
-                if (program != null && action == "Block" && enabled == "Yes" &&
-                    string.Equals(Environment.ExpandEnvironmentVariables(program), exe, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-        } catch { }
-        return false;
     }
 
     static string Quote(string s) { return s.IndexOf(' ') >= 0 ? "\"" + s + "\"" : s; }
@@ -1466,7 +1466,120 @@ class LauncherForm : Form {
         OnPlay(this, EventArgs.Empty);
     }
 
+    // ---------------------------------------------------------------- updates (Updater.cs)
+    // On start (and when "Check for updates" is ticked): ask GitHub for a newer release.
+    void ShowUpdateState() {
+        if (updateLabel == null || updating) return;
+        // the launcher an update just installed: say so once
+        if (settings.UpdatedTo.Length > 0 && Updater.TagVersion(settings.UpdatedTo) == Updater.Current) {
+            SetStatus("Updated to version " + BuildInfo.Version + ".", false);
+            settings.UpdatedTo = "";
+            settings.Save();
+        }
+        updateButton.Visible = false;
+        pendingUpdate = null;
+        if (!settings.CheckUpdates) { ShowVersion(""); return; }
+        updateLabel.Text = "Checking for updates ...";
+        updateLabel.ForeColor = Theme.Dim;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            UpdateInfo found = null;
+            bool failed = false;
+            try { found = Updater.Check(); } catch { failed = true; }
+            Ui(delegate {
+                if (!settings.CheckUpdates || updating) return;
+                // (a release whose launcher still says an older version: installed once, not offered again)
+                if (found != null && found.Tag == settings.UpdatedTo) found = null;
+                if (found == null) { ShowVersion(failed ? "" : ", up to date"); return; }
+                pendingUpdate = found;
+                updateLabel.Text = "Update available: version " + found.Version.ToString(3) + " (" + Mb(found.Size) + ")";
+                updateLabel.ForeColor = Color.White;
+                updateButton.Visible = true;
+            });
+        });
+    }
+
+    void ShowVersion(string suffix) {
+        updateLabel.Text = "Version " + BuildInfo.Version + suffix;
+        updateLabel.ForeColor = Theme.Dim;
+        updateButton.Visible = false;
+    }
+
+    static string Mb(long bytes) { return bytes > 0 ? (bytes / 1e6).ToString("0") + " MB" : "size unknown"; }
+
+    void Ui(Action a) { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { } }
+
+    // Why the files can't be replaced right now, or null.
+    string UpdateBlocker() {
+        if (gameProcess != null && !gameProcess.HasExited) return "Close FIFA 10 first.";
+        string prefix = AppDir.Path.TrimEnd('\\') + "\\";
+        foreach (var p in Process.GetProcessesByName("fifa10")) {
+            try { if (p.MainModule.FileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return "Close FIFA 10 first."; } catch { }
+        }
+        if (serverProcess != null && !serverProcess.HasExited) return "Stop your server first (the Stop server button).";
+        if (modBuilding) return "Wait until the PlayStation-style menus are built.";
+        if (extracting) return "Wait until the game files are extracted.";
+        return null;
+    }
+
+    void OnUpdate(object sender, EventArgs e) {
+        var u = pendingUpdate;
+        if (u == null || updating) return;
+        string blocker = UpdateBlocker();
+        if (blocker != null) { MessageBox.Show(this, blocker, "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        if (MessageBox.Show(this, "Download and install FIFA 10 PC " + u.Version.ToString(3) + " (" + Mb(u.Size) + ") from GitHub?\r\n\r\n" +
+                            "The launcher restarts when it's done. Your settings, game files and saves are kept.",
+                            "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        updating = true;
+        cancelUpdate = false;
+        updateButton.Enabled = playButton.Enabled = updateCheck.Enabled = false;
+        updateLabel.Text = "Downloading the update ...";
+        var last = DateTime.MinValue;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            string error = null;
+            try {
+                string setup = Updater.Download(u, (done, total) => {
+                    if ((DateTime.UtcNow - last).TotalMilliseconds < 200) return;
+                    last = DateTime.UtcNow;
+                    string text = "Downloading the update: " + (total > 0 ? (100 * done / total) + "% of " + Mb(total) : Mb(done));
+                    Ui(delegate { updateLabel.Text = text; });
+                }, () => cancelUpdate);
+                Ui(delegate { updateLabel.Text = "Installing the update ..."; });
+                Updater.Apply(setup, u);
+            } catch (OperationCanceledException) {
+                error = "";
+            } catch (Exception ex) {
+                error = ex.Message;
+            }
+            Ui(delegate { FinishUpdate(u, error); });
+        });
+    }
+
+    void FinishUpdate(UpdateInfo u, string error) {
+        updating = false;
+        if (error != null) {
+            Updater.CleanUp();
+            updateButton.Enabled = playButton.Enabled = updateCheck.Enabled = true;
+            updateLabel.Text = "Update available: version " + u.Version.ToString(3) + " (" + Mb(u.Size) + ")";
+            if (error.Length > 0)
+                SetStatus("The update didn't install: " + error.TrimEnd('.') + ". Try again, or get the new setup from the GitHub releases page.", true);
+            return;
+        }
+        // the new launcher takes over (OnClosing saves the settings first; FormClosed starts it)
+        settings.UpdatedTo = u.Tag;
+        restartAfterClose = true;
+        Close();
+    }
+
+    static void StartNewLauncher() {
+        try { Process.Start(new ProcessStartInfo(Application.ExecutablePath) { WorkingDirectory = AppDir.Path, UseShellExecute = false }); } catch { }
+    }
+
     void OnClosing(object sender, FormClosingEventArgs e) {
+        if (updating) {
+            var r = MessageBox.Show(this, "The update is still downloading. Stop it?", "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) { e.Cancel = true; return; }
+            cancelUpdate = true;
+        }
         if (serverProcess != null && !serverProcess.HasExited) {
             var r = MessageBox.Show(this, "Closing the launcher stops your server. Players connected to it will be disconnected.\r\n\r\nClose anyway?",
                                     "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
@@ -1497,6 +1610,125 @@ class LauncherForm : Form {
         settings.ServerAddress = serverBox.Text.Trim();
         settings.PublicIp = publicBox.Text.Trim();
         settings.Save();
+    }
+}
+
+// ------------------------------------------------------------------------------------ Windows Firewall
+// Through Windows Firewall's own API (HNetCfg.FwPolicy2). Reading the rules needs no administrator
+// rights; Setup runs in this launcher started again as administrator (LauncherForm.EnsureFirewallRules).
+static class Firewall {
+    const string RuleName = "FIFA 10 Server";
+    const int Inbound = 1, Block = 0, Allow = 1, Tcp = 6, Udp = 17, AllProfiles = 0x7FFFFFFF;
+
+    static dynamic Policy() { return Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")); }
+
+    static bool IsFor(dynamic rule, string program) {
+        string app = rule.ApplicationName;
+        return app != null && string.Equals(Environment.ExpandEnvironmentVariables(app), program, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool IsInboundBlock(dynamic rule) {
+        return (int)rule.Direction == Inbound && (int)rule.Action == Block && (bool)rule.Enabled;
+    }
+
+    // An enabled inbound Block rule for this program. Windows makes those when its "allow this app on the
+    // network" prompt is answered with only Private ticked, and a Block rule beats every Allow rule, so on a
+    // network Windows calls Public nobody from outside could connect.
+    public static bool Blocked(string program) {
+        try {
+            foreach (dynamic r in Policy().Rules)
+                if (IsInboundBlock(r) && IsFor(r, program)) return true;
+        } catch { }
+        return false;
+    }
+
+    // The server's ports in (TCP 42100 and 10041, UDP 3658), and the inbound Block rules of `program` (the
+    // Python that runs the server; "" = none) switched off. Exit code 0 = done.
+    public static int Setup(string program) {
+        try {
+            dynamic rules = Policy().Rules;
+            int ours = 0;
+            foreach (dynamic r in rules) if ((string)r.Name == RuleName) ours++;
+            for (int i = 0; i < ours; i++) rules.Remove(RuleName);
+            rules.Add(Rule(Tcp, "42100,10041"));
+            rules.Add(Rule(Udp, "3658"));
+            if (program.Length > 0)
+                foreach (dynamic r in rules)
+                    if (IsInboundBlock(r) && IsFor(r, program)) r.Enabled = false;
+            return 0;
+        } catch { return 1; }
+    }
+
+    static dynamic Rule(int protocol, string ports) {
+        dynamic r = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule"));
+        r.Name = RuleName;
+        r.Description = "FIFA 10 PC online play: the match server the FIFA 10 Launcher hosts";
+        r.Protocol = protocol;   // (before the ports)
+        r.LocalPorts = ports;
+        r.Direction = Inbound;
+        r.Action = Allow;
+        r.Profiles = AllProfiles;
+        r.Enabled = true;
+        return r;
+    }
+}
+
+// ------------------------------------------------------------------------------------ STUN
+// This PC's internet address from a public STUN server (an RFC 5389 Binding request over UDP, the way
+// games and video calls find it), for hosting when the router doesn't say.
+static class Stun {
+    static readonly string[] Servers = { "stun.l.google.com:19302", "stun1.l.google.com:19302", "stun.cloudflare.com:3478" };
+
+    public static string PublicAddress() {
+        var random = new Random();
+        foreach (string server in Servers) {
+            try {
+                string[] hp = server.Split(':');
+                IPAddress host = Dns.GetHostAddresses(hp[0]).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+                if (host == null) continue;
+                using (var udp = new UdpClient(AddressFamily.InterNetwork)) {
+                    udp.Client.ReceiveTimeout = 1500;
+                    var request = new byte[20];
+                    request[1] = 0x01;                                                              // Binding request
+                    request[4] = 0x21; request[5] = 0x12; request[6] = 0xA4; request[7] = 0x42;     // magic cookie
+                    var id = new byte[12];
+                    random.NextBytes(id);
+                    Buffer.BlockCopy(id, 0, request, 8, 12);                                        // transaction ID
+                    var to = new IPEndPoint(host, int.Parse(hp[1]));
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        udp.Send(request, request.Length, to);
+                        IPEndPoint from = null;
+                        byte[] reply;
+                        try { reply = udp.Receive(ref from); } catch (SocketException) { continue; }
+                        string ip = Parse(reply, request);
+                        if (ip != null) return ip;
+                    }
+                }
+            } catch { }
+        }
+        return null;
+    }
+
+    // the IPv4 address in a Binding success response to `request`: XOR-MAPPED-ADDRESS, else MAPPED-ADDRESS
+    static string Parse(byte[] m, byte[] request) {
+        if (m.Length < 20 || m[0] != 0x01 || m[1] != 0x01) return null;
+        for (int i = 4; i < 20; i++) if (m[i] != request[i]) return null;
+        int end = Math.Min(m.Length, 20 + ((m[2] << 8) | m[3]));
+        string mapped = null;
+        for (int p = 20; p + 4 <= end; ) {
+            int type = (m[p] << 8) | m[p + 1], len = (m[p + 2] << 8) | m[p + 3], v = p + 4;
+            if (v + len > end) break;
+            bool xor = type == 0x0020 || type == 0x8020;
+            if ((xor || type == 0x0001) && len >= 8 && m[v + 1] == 0x01) {   // family 1 = IPv4
+                var a = new byte[4];
+                for (int k = 0; k < 4; k++) a[k] = (byte)(xor ? m[v + 4 + k] ^ request[4 + k] : m[v + 4 + k]);
+                string ip = new IPAddress(a).ToString();
+                if (xor) return ip;
+                mapped = ip;
+            }
+            p = v + ((len + 3) & ~3);
+        }
+        return mapped;
     }
 }
 

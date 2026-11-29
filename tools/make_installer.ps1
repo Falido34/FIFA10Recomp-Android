@@ -17,7 +17,9 @@ if ($Rezip -or -not (Test-Path -LiteralPath $zip)) {
 }
 
 New-Item -ItemType Directory -Force $work | Out-Null
-$version = Get-Date -Format 'yyyy.M.d'
+# VERSION at the repository root; publish the result as GitHub release "v<version>" (the launcher's
+# updater compares that tag with its own version and downloads the release's FIFA10-PC-Setup.exe).
+$version = (Get-Content -LiteralPath "$root\VERSION" -TotalCount 1).Trim()
 Set-Content -LiteralPath "$work\BuildInfo.cs" -Encoding ascii -Value `
     "namespace Fifa10Setup { static class BuildInfo { public const string Version = `"$version`"; } }"
 

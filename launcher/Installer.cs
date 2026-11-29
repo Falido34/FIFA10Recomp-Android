@@ -4,12 +4,14 @@
 // holds the whole 2.8 GB (Inno Setup and NSIS split anything over ~2 GB into extra .bin files).
 //
 // Installs per user (no administrator prompt: the game writes its settings beside itself), adds shortcuts
-// and an Apps & features entry; the launcher asks for the player's FIFA 10 ISO on first start. The same
-// program without the payload is the uninstaller (Uninstall.exe).
+// and an Apps & features entry; the launcher asks for the player's FIFA 10 ISO on first start. The
+// Visual C++ runtime DLLs the game needs are part of the program (Microsoft's app-local deployment), so
+// setup downloads and runs nothing. The same program without the payload is the uninstaller (Uninstall.exe).
 //
-// Unattended: Setup.exe /passive [/dir=<folder>] [/noshortcuts] [/novc]
+// Unattended: Setup.exe /passive [/dir=<folder>] [/noshortcuts]
 //             (the progress window only; the result goes to %TEMP%\fifa10_setup.log, exit code 0 = installed)
 //             Uninstall.exe /uninstall /quiet [/deletegame]
+//             (returns at once: the removal runs from a copy in %TEMP%, see Uninstaller.Start)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -19,11 +21,19 @@ using System.Drawing.Text;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("FIFA 10 PC Setup")]
+[assembly: AssemblyDescription("Installs FIFA 10 PC, an unofficial open-source recompiled PC port of FIFA 10 (Xbox 360)")]
+[assembly: AssemblyProduct("FIFA 10 PC")]
+[assembly: AssemblyCompany("FIFA 10 PC project")]
+[assembly: AssemblyCopyright("Open source: https://github.com/Chrs2324/FIFA10Recomp")]
+[assembly: AssemblyVersion(Fifa10Setup.BuildInfo.Version)]
+[assembly: AssemblyFileVersion(Fifa10Setup.BuildInfo.Version)]
 
 namespace Fifa10Setup {
 
@@ -33,8 +43,15 @@ static class Program {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Payload payload = Payload.Find();
-        if (payload == null || Options.Has(args, "/uninstall"))
-            return Uninstaller.Run(Options.Has(args, "/quiet"), Options.Has(args, "/deletegame"));
+        if (payload == null || Options.Has(args, "/uninstall")) {
+            bool quiet = Options.Has(args, "/quiet"), deleteGame = Options.Has(args, "/deletegame");
+            string from = Options.Value(args, "/from");
+            if (from == null) return Uninstaller.Start(quiet, deleteGame);
+            int parent;
+            int.TryParse(Options.Value(args, "/wait") ?? "", out parent);
+            return Uninstaller.Run(from, quiet, deleteGame, parent);
+        }
+        Uninstaller.RemoveTempCopy();
         var form = new SetupForm(payload, Options.Has(args, "/passive") ? args : null);
         Application.Run(form);
         return form.ExitCode;
@@ -161,20 +178,6 @@ static class Shell {
     public static string DesktopShortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Product.ShortcutName); } }
     public static string StartMenuShortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Product.ShortcutName); } }
 
-    // The Visual C++ 2015-2022 runtime the game was built against (14.40 or later: an older one crashes
-    // programs built with Visual Studio 17.10's library).
-    public static bool VcRuntimeOk() {
-        try {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var k = hklm.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64")) {
-                if (k == null) return false;
-                object installed = k.GetValue("Installed"), major = k.GetValue("Major"), minor = k.GetValue("Minor");
-                return installed is int && (int)installed == 1 && major is int && minor is int &&
-                       ((int)major > 14 || ((int)major == 14 && (int)minor >= 40));
-            }
-        } catch { return false; }
-    }
-
     public static string InstalledLocation() {
         try {
             using (var k = Registry.CurrentUser.OpenSubKey(Product.RegistryKey))
@@ -257,7 +260,7 @@ class SetupForm : Form {
     // location
     TextBox folderBox;
     Label spaceLabel;
-    CheckBox desktopCheck, startMenuCheck, vcCheck;
+    CheckBox desktopCheck, startMenuCheck;
     // installing
     Label phaseLabel, detailLabel;
     ProgressStrip bar;
@@ -267,7 +270,6 @@ class SetupForm : Form {
     Label doneTitle;
 
     long programBytes;
-    bool vcMissing;
     volatile bool cancel;
     bool installing;
     Thread worker;
@@ -294,7 +296,6 @@ class SetupForm : Form {
             MessageBox.Show("This setup file is damaged (" + ex.Message + "). Download it again.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             Load += delegate { Close(); };
         }
-        vcMissing = !Shell.VcRuntimeOk();
 
         var header = new Panel { Location = new Point(0, 0), Size = new Size(680, 96) };
         header.Paint += (s, e) => Theme.PaintHeader(e.Graphics, header.ClientRectangle, "SETUP");
@@ -319,7 +320,6 @@ class SetupForm : Form {
         string dir = Options.Value(passive, "/dir");
         if (dir != null) folderBox.Text = dir;
         desktopCheck.Checked = startMenuCheck.Checked = !Options.Has(passive, "/noshortcuts");
-        vcCheck.Checked = !Options.Has(passive, "/novc");
         try { Directory.CreateDirectory(Folder); } catch (Exception ex) { Finish("Can't create " + Folder + ": " + ex.Message, 2); return; }
         if (Product.GameRunning(Folder)) { Finish("FIFA 10 or its launcher is running from " + Folder + ".", 2); return; }
         StartInstall();
@@ -373,12 +373,10 @@ class SetupForm : Form {
         spaceLabel = new Label { Location = new Point(0, 108), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) };
         desktopCheck = Check("Desktop shortcut", 150, true);
         startMenuCheck = Check("Start menu shortcut", 178, true);
-        vcCheck = Check("Install the Microsoft Visual C++ runtime (the game needs it, and this PC doesn't have it)", 214, true);
-        vcCheck.Visible = vcMissing;
         pages[Page.Location] = new Control[] {
             Title("Install location"),
             Para("FIFA 10 PC installs for your Windows account: no administrator rights needed.", 44, 24),
-            folderBox, browse, spaceLabel, desktopCheck, startMenuCheck, vcCheck
+            folderBox, browse, spaceLabel, desktopCheck, startMenuCheck
         };
 
         phaseLabel = new Label { Location = new Point(0, 56), Size = new Size(624, 26), ForeColor = Theme.Text, Font = Theme.Medium(11f) };
@@ -466,8 +464,8 @@ class SetupForm : Form {
         installing = true;
         cancel = false;
         string folder = Folder;
-        bool desktop = desktopCheck.Checked, startMenu = startMenuCheck.Checked, vc = vcMissing && vcCheck.Checked;
-        worker = new Thread(() => Install(folder, desktop, startMenu, vc)) { IsBackground = true };
+        bool desktop = desktopCheck.Checked, startMenu = startMenuCheck.Checked;
+        worker = new Thread(() => Install(folder, desktop, startMenu)) { IsBackground = true };
         worker.Start();
     }
 
@@ -477,7 +475,7 @@ class SetupForm : Form {
         Ui(() => { phaseLabel.Text = phase; detailLabel.Text = detail; bar.Fraction = fraction; });
     }
 
-    void Install(string folder, bool desktop, bool startMenu, bool vc) {
+    void Install(string folder, bool desktop, bool startMenu) {
         string error = null, note = "";
         bool done = false;
         long copied = 0;
@@ -529,15 +527,6 @@ class SetupForm : Form {
                                installed.Concat(shortcuts.Select(s => "shortcut:" + s)).ToArray(), Encoding.UTF8);
             Register(folder, programBytes);
             done = true;
-
-            // 3. the Visual C++ runtime
-            if (vc) {
-                Report("Installing the Microsoft Visual C++ runtime", "Downloading from Microsoft...", 1);
-                string vcError = InstallVcRuntime();
-                if (vcError != null)
-                    note += "The Microsoft Visual C++ runtime wasn't installed (" + vcError + "). Install it from " +
-                            "https://aka.ms/vs/17/release/vc_redist.x64.exe before playing.\r\n";
-            }
         } catch (OperationCanceledException) {
         } catch (Exception ex) {
             error = ex is IOException && (System.Runtime.InteropServices.Marshal.GetHRForException(ex) & 0xFFFF) == 112
@@ -579,31 +568,40 @@ class SetupForm : Form {
         }
     }
 
-    static string InstallVcRuntime() {
-        string exe = Path.Combine(Path.GetTempPath(), "vc_redist.x64.exe");
-        try {
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
-            using (var web = new WebClient()) web.DownloadFile("https://aka.ms/vs/17/release/vc_redist.x64.exe", exe);
-        } catch (Exception ex) { return "download failed: " + ex.Message; }
-        try {
-            using (var p = Process.Start(new ProcessStartInfo(exe, "/install /passive /norestart") { UseShellExecute = true })) {
-                p.WaitForExit();
-                // 1638: a newer one is installed; 3010: installed, restart pending
-                if (p.ExitCode != 0 && p.ExitCode != 1638 && p.ExitCode != 3010) return "its installer returned " + p.ExitCode;
-            }
-            return null;
-        } catch (Exception ex) {
-            return ex.Message;   // (including a declined administrator prompt)
-        } finally {
-            try { File.Delete(exe); } catch { }
-        }
-    }
 }
 
 // ------------------------------------------------------------------------------------ uninstall
 static class Uninstaller {
-    public static int Run(bool quiet, bool deleteGameQuiet) {
-        string dir = Path.GetDirectoryName(Application.ExecutablePath);
+    // A running exe can't delete itself, so Uninstall.exe (in the install folder) copies itself to %TEMP%
+    // and lets that copy do the removal once it has exited, like Inno Setup's and NSIS's uninstallers.
+    // The copy is left in %TEMP%; the next setup or uninstall removes it.
+    static string TempCopy { get { return Path.Combine(Path.GetTempPath(), "FIFA 10 PC Uninstall.exe"); } }
+
+    public static void RemoveTempCopy() {
+        try { if (File.Exists(TempCopy)) File.Delete(TempCopy); } catch { }
+    }
+
+    public static int Start(bool quiet, bool deleteGame) {
+        string self = Application.ExecutablePath, dir = Path.GetDirectoryName(self);
+        if (!File.Exists(Path.Combine(dir, Product.ListFile))) {
+            if (!quiet) MessageBox.Show("FIFA 10 PC isn't installed in " + dir + ".", Product.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 1;
+        }
+        try {
+            File.Copy(self, TempCopy, true);
+            string args = "/uninstall \"/from=" + dir + "\" /wait=" + Process.GetCurrentProcess().Id +
+                          (quiet ? " /quiet" : "") + (deleteGame ? " /deletegame" : "");
+            Process.Start(new ProcessStartInfo(TempCopy, args) { UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
+            return 0;
+        } catch {
+            return Run(dir, quiet, deleteGame, 0);   // (no %TEMP%: remove everything but this exe)
+        }
+    }
+
+    public static int Run(string dir, bool quiet, bool deleteGameQuiet, int waitFor) {
+        if (waitFor != 0) {
+            try { using (var p = Process.GetProcessById(waitFor)) p.WaitForExit(15000); } catch { }   // (already gone)
+        }
         string list = Path.Combine(dir, Product.ListFile);
         if (!File.Exists(list)) {
             if (!quiet) MessageBox.Show("FIFA 10 PC isn't installed in " + dir + ".", Product.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -638,16 +636,14 @@ static class Uninstaller {
         try { foreach (string f in Directory.GetFiles(dir, "*.log")) File.Delete(f); } catch { }
         // out\ (frame captures), mods\ (the PlayStation-style mod the launcher built from the game files),
         // and the mod builder with its Python (anything Python left there)
-        foreach (string sub in new[] { "out", "mods", "modtools", "python" })
+        foreach (string sub in new[] { "out", "mods", "modtools", "python", "update" })
             try { if (Directory.Exists(Path.Combine(dir, sub))) Directory.Delete(Path.Combine(dir, sub), true); } catch { }
+        // (the launcher's updater: the exe it replaced)
+        try { foreach (string f in Directory.GetFiles(dir, "*.old")) File.Delete(f); } catch { }
         if (removeGame) try { Directory.Delete(game, true); } catch { }
         RemoveEmptyDirectories(dir);
+        try { if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(Product.RegistryKey, false); } catch { }
-        // This exe (and the folder, if that leaves it empty) once it has exited.
-        try {
-            Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & del /f /q \"" + self + "\" & rmdir \"" + dir + "\"") {
-                CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
-        } catch { }
         if (!quiet)
             MessageBox.Show("FIFA 10 PC was removed." + (hasGame && !removeGame ? "\r\n\r\nThe game files are still in " + game + "." : ""),
                             Product.Name + " Uninstall", MessageBoxButtons.OK, MessageBoxIcon.Information);

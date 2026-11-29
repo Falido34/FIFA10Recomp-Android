@@ -47,6 +47,9 @@ renderer, online play through its own server, and a PlayStation-style option for
   checks that it's the right version, and builds the PlayStation-style mod from your game files on
   first start.
 - Online username, hosting or joining a server, and the renderer choice.
+- Updates itself: an installed launcher checks this repository's latest release when it starts and
+  offers an Update button (it verifies the download against GitHub's SHA-256 and keeps your settings,
+  game files and saves). "Check for updates" in its header turns this off.
 - A "Quit to Desktop" item on the main menu, and the mouse cursor hidden in fullscreen.
 
 ## Playing
@@ -59,9 +62,13 @@ renderer, online play through its own server, and a PlayStation-style option for
    10 PS3 copy (its `PS3_GAME` folder).
 4. Press Play.
 
-You need Windows 10 or 11 (64-bit), a DirectX 12 graphics card and the Microsoft Visual C++
-runtime (the installer offers it if it's missing). `dist/README.txt` is the players' guide that
-ships with the game, including online play.
+You need Windows 10 or 11 (64-bit) and a DirectX 12 graphics card (the Microsoft Visual C++ runtime
+comes with the game). `dist/README.txt` is the players' guide that ships with the game, including
+online play.
+
+**Antivirus warnings:** the installer isn't code-signed, so a few scanners that judge files by
+machine learning may flag it. Each release's SHA-256 is shown on the Releases page; the file there is
+built from this repository's source.
 
 ## Building from source (Windows)
 
@@ -100,9 +107,11 @@ Then run `game\out\build\release\FIFA 10 Launcher.exe`.
 
 - **Changing the SDK:** edit `rexglue-sdk\`, rebuild it with `tools\setup_sdk.ps1` (it applies the
   patch only once), and save your changes with `tools\make_sdk_patch.ps1`.
-- **Release builds:** `tools\make_installer.ps1 -Rezip` makes `dist\FIFA10-PC-Setup.exe`, with
-  no EA files in it. It downloads the embeddable Python and Pillow that the launcher uses to build
-  the mod on players' PCs.
+- **Release builds:** set the version in `VERSION`, rebuild the game (its files carry that version),
+  then `tools\make_installer.ps1 -Rezip` makes `dist\FIFA10-PC-Setup.exe`, with no EA files in it.
+  It downloads the embeddable Python and Pillow that the launcher uses to build the mod on players'
+  PCs. Publish it as release `v<VERSION>` with `FIFA10-PC-Setup.exe` attached: installed launchers
+  update from the latest release whose tag is newer than their own version.
 - **First-boot pipeline list:** `tools\make_regpu_seed.py` builds ReGPU's list from recorded play
   sessions (`game\regpu-plugin\data\regpu_pipelines.txt`: shader hashes and render state only).
 

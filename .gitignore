@@ -5,6 +5,7 @@
 !/.gitignore
 !/.gitmodules
 !/README.md
+!/VERSION
 !/patches/
 !/tools/
 !/server/
@@ -37,6 +38,10 @@ __pycache__/
 # (game/assets: the disc's .xex files; game/generated: rexglue codegen output from them; game/out: builds)
 /game/res/*
 !/game/res/fifa10.rc
+!/game/res/fifadllzf.rc
+!/game/res/regpu.rc
+!/game/res/version_info.rc
+!/game/res/version.h.in
 
 # launcher: the code (header.jpg, launcher.ico and the Discord art come from the game's art)
 /launcher/*

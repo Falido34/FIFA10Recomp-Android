@@ -6,15 +6,17 @@ You need
 1. Your own copy of FIFA 10 for Xbox 360 (USA disc): its ISO file (the launcher extracts it
    for you, once), or a folder with its extracted files (default.xex, data0.big ... data7.big).
    The game files are not included here.
-2. Microsoft Visual C++ Redistributable 2015-2022 (x64). Most PCs already have it. If
-   the game says MSVCP140.dll or VCRUNTIME140.dll is missing, install it from:
-   https://aka.ms/vs/17/release/vc_redist.x64.exe
-3. A graphics card that supports DirectX 12.
+2. A graphics card that supports DirectX 12.
+(The Microsoft Visual C++ runtime the game needs comes with it.)
 
 Install it with "FIFA10-PC-Setup.exe": it adds a FIFA 10 shortcut (uninstall it from Windows
 Settings > Apps, like any program). The first time you start it, the launcher asks for your FIFA 10
 ISO and unpacks it, then builds the PlayStation-style menus from your game files (about a minute,
 once).
+
+Updates: when a new version is out, the launcher shows "Update available" with an UPDATE button at
+the top right. It downloads the new version from GitHub, checks it, installs it and restarts; your
+settings, game files and saves are kept. Untick "Check for updates" there to turn this off.
 
 Optional: your FIFA 10 PS3 copy (its PS3_GAME folder) adds EA's own PS3 button icons and the PS3
 version's tutorial videos. Choose it with "PS3 copy..." in the launcher; the menus are rebuilt with

@@ -28,9 +28,20 @@ $files = 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', '
          'regpu_pipelines.txt'
 $server = 'blaze_server.py', 'gamemanager.py', 'heat.py', 'relay.py'
 
+# The Visual C++ runtime DLLs the game and its DLLs import, beside fifa10.exe (Microsoft's "app-local"
+# deployment, from Visual Studio's redistributable folder): setup then has nothing to download or run.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { $null }
+if (-not $vs) { $vs = "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community" }
+$crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue |
+       Sort-Object { [version]($_.Parent.Parent.Name -replace '[^\d.]', '') } -ErrorAction SilentlyContinue | Select-Object -Last 1
+if (-not $crt) { throw "Visual C++ redistributable DLLs not found under $vs\VC\Redist\MSVC" }
+$vcDlls = 'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+
 # (source file, name inside the zip)
 $entries = New-Object System.Collections.Generic.List[object]
 foreach ($f in $files)  { $entries.Add(@("$rel\$f", "FIFA 10 PC/$f")) }
+foreach ($f in $vcDlls) { $entries.Add(@("$($crt.FullName)\$f", "FIFA 10 PC/$f")) }
 foreach ($f in 'FIFA 10 Launcher.exe', 'fifa10.exe') { $entries.Add(@("$bins\$f", "FIFA 10 PC/$f")) }
 foreach ($f in $server) { $entries.Add(@("$root\server\$f", "FIFA 10 PC/server/$f")) }
 foreach ($f in Get-ChildItem "$rel\licenses" -File) { $entries.Add(@($f.FullName, "FIFA 10 PC/licenses/$($f.Name)")) }

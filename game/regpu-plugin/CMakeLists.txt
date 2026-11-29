@@ -22,7 +22,9 @@ add_library(rexgpu-regpu SHARED
     src/overlay_drawer.cpp
     src/plugin_main.cpp
     src/regpu_graphics_system.cpp
-    src/static_shaders.cpp)
+    src/static_shaders.cpp
+    ../res/regpu.rc)   # (version information)
+set_source_files_properties(../res/regpu.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
 target_compile_features(rexgpu-regpu PRIVATE cxx_std_23)
 target_compile_definitions(rexgpu-regpu PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 target_link_libraries(rexgpu-regpu PRIVATE regpu rex::runtime shell32)
