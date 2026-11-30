@@ -62,6 +62,13 @@ jobs:
           git -C "$SDK" apply --3way --check "$GITHUB_WORKSPACE/patches/rexglue-sdk.patch"
           git -C "$SDK" apply --3way "$GITHUB_WORKSPACE/patches/rexglue-sdk.patch"
 
+      - name: Fix Android DNS declarations
+        run: |
+          set -eux
+          FILE="rexglue-sdk/src/kernel/xam/xam_net.cpp"
+          grep -q '#include <netdb.h>' "$FILE" || sed -i '1i#include <netdb.h>' "$FILE"
+          grep -n '#include <netdb.h>' "$FILE"
+
       - name: Configure ReXGlue for Android ARM64
         run: |
           cmake -S rexglue-sdk -B rexglue-sdk/out/android-arm64 -G Ninja \
