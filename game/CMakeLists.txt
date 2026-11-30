@@ -55,7 +55,12 @@ if(TARGET fifa10_fifadllzf)
     if(WIN32)
         target_sources(fifa10_fifadllzf PRIVATE res/fifadllzf.rc)
     endif()
-    # PDB so crash_trace.h can name the generated sub_XXXXXXXX functions in a host stack.
-    target_link_options(fifa10_fifadllzf PRIVATE /DEBUG)
-    target_compile_options(fifa10_fifadllzf PRIVATE "SHELL:/FI ${CMAKE_CURRENT_SOURCE_DIR}/src/game_hooks.h")
+    # PDB and MSVC forced-include flags are Windows-only. Android/Clang uses -include.
+    if(WIN32)
+        target_link_options(fifa10_fifadllzf PRIVATE /DEBUG)
+        target_compile_options(fifa10_fifadllzf PRIVATE "SHELL:/FI ${CMAKE_CURRENT_SOURCE_DIR}/src/game_hooks.h")
+    else()
+        target_compile_options(fifa10_fifadllzf PRIVATE
+            "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/game_hooks.h")
+    endif()
 endif()
