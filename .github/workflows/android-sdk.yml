@@ -21,7 +21,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: android-arm64
-          submodules: recursive
 
       - name: Install Java
         uses: actions/setup-java@v4
