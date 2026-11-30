@@ -13,11 +13,17 @@ REX_EXPORT_STUB_RETURN(__imp__XUsbcamSetConfig, 0)
 // closing the window does.
 #include <rex/ppc.h>
 #include <cstdio>
+#include <cstdlib>
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <cstdlib>
+#endif
 
 void Fix_QuitToDesktop(PPCRegister& /*r3*/) {
   std::fflush(nullptr);
+#if defined(_WIN32)
   TerminateProcess(GetCurrentProcess(), 0);
+#else
+  std::exit(0);
+#endif
 }
