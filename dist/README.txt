@@ -3,9 +3,11 @@
 
 You need
 --------
-1. Your own copy of FIFA 10 for Xbox 360 (USA disc): its ISO file (the launcher extracts it
-   for you, once), or a folder with its extracted files (default.xex, data0.big ... data7.big).
-   The game files are not included here.
+1. Your own copy of FIFA 10 for Xbox 360: the USA disc (English, French, Spanish) or one of the
+   European discs (English/Polish/Russian, French/German/Italian, Spanish/Czech/Hungarian). Its
+   ISO file (the launcher extracts it for you, once), or a folder with its extracted files
+   (default.xex, data0.big ... data7.big). The game files are not included here. Players with any
+   of these discs can play each other online.
 2. A graphics card that supports DirectX 12.
 (The Microsoft Visual C++ runtime the game needs comes with it.)
 
@@ -18,9 +20,15 @@ Updates: when a new version is out, the launcher shows "Update available" with a
 the top right. It downloads the new version from GitHub, checks it, installs it and restarts; your
 settings, game files and saves are kept. Untick "Check for updates" there to turn this off.
 
-Optional: your FIFA 10 PS3 copy (its PS3_GAME folder) adds EA's own PS3 button icons and the PS3
-version's tutorial videos. Choose it with "PS3 copy..." in the launcher; the menus are rebuilt with
-it the next time you press Play.
+Language: the launcher's "Language" list has your disc's three languages for the menus and text
+("Automatic" picks Windows' language when the disc has it). The commentary language is set in the
+game: GAME SETTINGS.
+
+Optional: your FIFA 10 PS3 copy (USA or Europe) adds EA's own PS3 button icons and the PS3
+version's tutorial videos. Choose it with "PS3 copy..." in the launcher: its disc image (.iso) or
+its folder (the one with PS3_GAME). A disc image is copied out once (about 2.5 GB); an encrypted
+one, as Redump's are, needs its disc key: put its .dkey file next to the .iso (the launcher also
+asks for it). The menus are rebuilt with it the next time you press Play.
 
 Start the game with the FIFA 10 shortcut or "FIFA 10 Launcher.exe" (not fifa10.exe): the
 launcher loads the PlayStation-style menus, the PC settings and the online settings.

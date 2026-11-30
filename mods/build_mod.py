@@ -35,8 +35,43 @@ OUT = os.path.join(HERE, "out")
 WORK = os.path.join(HERE, "work")
 REPORTS = HERE   # the text-change reports (--work: there instead)
 
+# Online sign-in messages: on PC the only service is the EA servers (this project's server), so "signed
+# in to Xbox LIVE and the EA servers" names just the EA servers ("You must be signed in to the EA servers
+# in order to access the online features of this title."), in every language of the USA and European
+# discs, before the rules below would make Xbox LIVE "PlayStation Network".
+_SIGNIN_RULES = [(p.encode("utf-8"), r.encode("utf-8")) for p, r in [
+    (r"XBox", "Xbox"),   # (a German subtitle's spelling, for all the rules)
+    # eng: "... to Xbox LIVE and the EA Servers", "signed in to Xbox LIVE in order to connect to the EA servers",
+    # "lost your connection to Xbox LIVE and thus lost your connection to the EA Servers"
+    (r"Xbox LIVE and (the EA [Ss]ervers)", r"\1"),
+    (r"signed in to Xbox LIVE in order to connect to (the EA [Ss]ervers)", r"signed in to \1"),
+    (r"connection to Xbox LIVE and thus lost your connection to (the EA [Ss]ervers)", r"connection to \1"),
+    # fre: "à Xbox LIVE et aux serveurs EA", "à Xbox LIVE pour accéder aux serveurs EA", "de Xbox LIVE et donc des serveurs EA"
+    (r"à Xbox LIVE (?:et|pour accéder) (aux serveurs EA)", r"\1"),
+    (r"de Xbox LIVE et donc (des serveurs EA)", r"\1"),
+    # spa (es/mx): "en Xbox LIVE y en los servidores de EA", "a Xbox LIVE y a los Servidores EA",
+    # "en Xbox LIVE para conectarte a los Servidores de EA"
+    (r"\b(en|a) Xbox LIVE (?:y|para conectar(?:te|se) a) (?:en |a )?(los [Ss]ervidores)", r"\1 \2"),
+    # ger: "bei Xbox LIVE und den EA-Servern", "bei Xbox LIVE angemeldet und mit den EA-Servern verbunden"
+    (r"bei Xbox LIVE und (den EA-Servern)", r"bei \1"),
+    (r"bei Xbox LIVE angemeldet und (mit den EA-Servern verbunden)", r"\1"),
+    # ita: "a Xbox LIVE e ai server EA", "a Xbox LIVE per connetterti ai server EA"
+    (r"\ba Xbox LIVE (?:e|per connetterti) (ai server EA)", r"\1"),
+    # pol: "do usługi / w usłudze Xbox LIVE i na serwerach EA", "zarówno do usługi Xbox LIVE, jak i serwerów EA"
+    (r"(?:do usługi|w usłudze) Xbox LIVE i (na serwerach EA)", r"\1"),
+    (r"zarówno do usługi Xbox LIVE, jak i (serwerów EA)", r"do \1"),
+    # rus: "войти в Xbox LIVE и на сервер EA", "к службе Xbox LIVE и серверам EA", "с Xbox LIVE и сервером EA"
+    (r"в Xbox LIVE и (на сервер EA)", r"\1"),
+    (r"к службе Xbox LIVE и (серверам EA)", r"к \1"),
+    (r"с Xbox LIVE и (сервером EA)", r"с \1"),
+    # cze: "k Xbox LIVE a serverům EA" / "k Xbox LIVE a EA serverům"
+    (r"k Xbox LIVE a (serverům EA|EA serverům)", r"k \1"),
+    # hun: "az Xbox LIVE szolgáltatásba / hálózatába és az EA szerverekre"
+    (r"\baz? Xbox LIVE (?:szolgáltatásba|hálózatába) és (az EA szerverekre)", r"\1"),
+]]
+
 # (regex, replacement) on the raw UTF-8 bytes of every string, applied in order.
-TEXT_RULES = [
+TEXT_RULES = _SIGNIN_RULES + [
     # Xbox LIVE Marketplace (eng / fre "MarchÃƒÂ© Xbox LIVE" / spa "Bazar Xbox LIVE") -> PlayStation Store
     (rb"Xbox LIVE Marketplace", b"PlayStation Store"),
     (rb"(?:au )?March\xc3\xa9 Xbox LIVE", b"PlayStation Store"),
@@ -44,7 +79,7 @@ TEXT_RULES = [
     # The service name itself. In front of another name it becomes "Online" ("ONLINE SETTINGS",
     # "Online Head to Head Match", "My Online Career"); menu labels that are only the service name
     # are "ONLINE GAME MODES" (STRING_EDITS); in sentences ("signed in to ...") it is the PlayStation Network.
-    (rb"\ba Xbox (?:LIVE|Live)(?= [A-Z])", b"an Online"),
+    (rb"\ba Xbox (?:LIVE|Live)(?= [A-Z])", b"an Online", {"eng_us"}),
     (rb"XBOX LIVE(?= [A-Z])", b"ONLINE"),
     (rb"Xbox (?:LIVE|Live)(?= [A-Z])", b"Online"),
     (rb"XBOX LIVE", b"PLAYSTATION NETWORK"),
@@ -58,20 +93,43 @@ TEXT_RULES += [
     (rb"(Manette|manette|Mando|mando)" + _SP + _X360 + _SP + rb"(\d|%1d)", rb"\1 \2"),
     # any other "Xbox 360 Controller" is just a controller (the HUD can show either button style):
     # "XBOX 360 CONTROLLER SETTINGS" -> "CONTROLLER SETTINGS", "an Xbox 360 Controller" -> "a Controller"
-    (rb"\b([Aa])n" + _SP + rb"(?=" + _X360 + _SP + rb"(?:Controller|controller))", rb"\1 "),
+    (rb"\b([Aa])n" + _SP + rb"(?=" + _X360 + _SP + rb"(?:Controller|controller))", rb"\1 ", {"eng_us"}),
     (rb"XBOX" + _SP + rb"360" + _SP + rb"CONTROLLER", b"CONTROLLER"),
     (_X360 + _SP + rb"(Controller|CONTROLLER|controller)", rb"\1"),   # also "Xbox 360 CONTROLLER SETUP"
     (rb"(MANETTES?|[Mm]anettes?|MANDOS?|[Mm]andos?|CONTROLES?|[Cc]ontroles?)" + _SP + rb"(?:" + _X360 + rb"|XBOX" + _SP + rb"360)",
      rb"\1"),
     # Console
     # ("Please don't turn off your system": no console named, on PC)
-    (_X360 + _SP + rb"console", b"system"),
-    (rb"(?:la |une |votre |sa |cette )?console" + _SP + _X360, b"le syst\xc3\xa8me"),
-    (rb"\b(la|La|tu|Tu|una|esta|su)" + _SP + rb"(?:Consola|consola)" + _SP + _X360, rb"\1 consola"),
-    (rb"(Consola|consola)" + _SP + _X360, rb"\1"),
+    # (a rule with a set of languages applies to those only: Italian says "la console Xbox 360" too)
+    (_X360 + _SP + rb"console", b"system", {"eng_us"}),
+    (rb"(?:la |une |votre |sa |cette )?console" + _SP + _X360, b"le syst\xc3\xa8me", {"fre_fr"}),
+    (rb"\b(la|La|tu|Tu|una|esta|su)" + _SP + rb"(?:Consola|consola)" + _SP + _X360, rb"\1 consola", {"spa_mx", "spa_es"}),
+    (rb"(Consola|consola)" + _SP + _X360, rb"\1", {"spa_mx", "spa_es"}),
+] + [(p.encode("utf-8").replace(b" ", _SP), r.encode("utf-8"), langs) for p, r, langs in [
+    # ... and in the European discs' other languages: the console and its controller without the name
+    (r"(console|[Cc]ontroller wireless) Xbox 360", r"\1", {"ita_it"}),
+    (r"Xbox 360[ -](Konsole)", r"\1", {"ger_de"}),
+    (r"(konsoli|konsolę|konsola|KONSOLI) (?:Xbox|XBOX) 360", r"\1", {"pol_pl"}),
+    (r"(консоль|консоли|консолью|геймпад|геймпада|геймпаду|геймпадов|Геймпад|ГЕЙМПАДА) (?:Xbox|XBOX) 360", r"\1", {"rus_ru"}),
+    (r"(ovladače|ovladač|ovladači|OVLADAČE|Ovladač|modul) pro (?:Xbox|XBOX) 360", r"\1", {"cze_cz"}),
+    (r"(konzoli|konzole) Xbox 360", r"\1", {"cze_cz"}),
+    (r"az (?:Xbox|XBOX) 360 (konzol|vezérlő)", r"a \1", {"hun_hu"}),
+    (r"(?:Xbox|XBOX) 360 (konzol|vezérlő|VEZÉRLŐ)", r"\1", {"hun_hu"}),
+]] + [
     # Guide / Dashboard -> XMB
     (rb"Xbox" + _SP + rb"(?:Guide|Dashboard)", b"XMB"),
     (rb"(?:[Gg]u(?:\xc3\xad|\xed)a|[Ii]nterfaz|[Ii]nterface)" + _SP + rb"Xbox", b"XMB"),
+] + [(p.encode("utf-8"), r.encode("utf-8")) for p, r in [
+    # ... in the European discs' languages: the Guide, the Dashboard and the console's settings
+    (r"(?:przewodnik(?:a|iem|u)?|interfejs(?:ie|u)? główn(?:ym|ego|y)) konsoli Xbox", "XMB"),   # pol
+    (r"панел(?:и|ь|ью) управления Xbox", "XMB"),                                                  # rus
+    (r"Xbox[ -]Steuerung", "XMB"),                                                                # ger
+    (r"guida Xbox", "XMB"),                                                                       # ita
+    (r"(?:průvodc(?:e|i|ů)|ovládacím centru|ovládacího centra|ovládací centrum) Xbox", "XMB"),   # cze
+    (r"az Xbox (?:Ú|ú)tmutató gombot", "a PS gombot"),                                           # hun
+    (r"Xbox vezérlőpultot", "XMB-t"), (r"Xbox vezérlőpulton", "XMB-n"), (r"Xbox vezérlőpultba", "XMB-be"),
+    (r"Xbox (?:Ú|ú)tmutató|Xbox vezérlőpult", "XMB"),
+]] + [
     # Gamertag -> Online ID
     (rb"GAMERTAG", b"ONLINE ID"),
     (rb"Gamertag", b"Online ID"),
@@ -82,25 +140,55 @@ TEXT_RULES += [
 ]
 
 
-# exact replacements by string id, per language database
+# exact replacements by string id, per language database (the USA disc: eng_us, fre_fr, spa_mx; the
+# European discs add pol_pl, rus_ru, ger_de, ita_it, spa_es, cze_cz, hun_hu)
+_ONLINE_MODES_CAPS = {"eng_us": "ONLINE GAME MODES", "fre_fr": "MODES DE JEU EN LIGNE", "spa_mx": "MODOS DE JUEGO EN L\u00cdNEA",
+                      "ger_de": "ONLINE-SPIELMODI", "ita_it": "MODALIT\u00c0 DI GIOCO ONLINE", "spa_es": "MODOS DE JUEGO ONLINE",
+                      "pol_pl": "TRYBY GRY ONLINE", "rus_ru": "\u0421\u0415\u0422\u0415\u0412\u042b\u0415 \u0420\u0415\u0416\u0418\u041c\u042b",
+                      "cze_cz": "ON-LINE HERN\u00cd RE\u017dIMY", "hun_hu": "ONLINE J\u00c1T\u00c9KM\u00d3DOK"}
+_ONLINE_MODES = {"eng_us": "Online Game Modes", "fre_fr": "Modes de jeu en ligne", "spa_mx": "Modos de juego en l\u00ednea",
+                 "ger_de": "Online-Spielmodi", "ita_it": "Modalit\u00e0 di gioco online", "spa_es": "Modos de juego online",
+                 "pol_pl": "Tryby gry online", "rus_ru": "\u0421\u0435\u0442\u0435\u0432\u044b\u0435 \u0440\u0435\u0436\u0438\u043c\u044b",
+                 "cze_cz": "On-line hern\u00ed re\u017eimy", "hun_hu": "Online j\u00e1t\u00e9km\u00f3dok"}
 STRING_EDITS = {
     # menu labels that are only the service name
-    "Online": {"eng_us": "ONLINE GAME MODES", "fre_fr": "MODES DE JEU EN LIGNE", "spa_mx": "MODOS DE JUEGO EN L\u00cdNEA"},
-    "XBOX_ONLINE_MENU": {"eng_us": "ONLINE GAME MODES", "fre_fr": "MODES DE JEU EN LIGNE", "spa_mx": "MODOS DE JUEGO EN L\u00cdNEA"},
-    "GM_Online": {"eng_us": "Online Game Modes", "fre_fr": "Modes de jeu en ligne", "spa_mx": "Modos de juego en l\u00ednea"},
-    "VP_online": {"eng_us": "Online Game Modes", "fre_fr": "Modes de jeu en ligne", "spa_mx": "Modos de juego en l\u00ednea"},
-    "XBoxLive": {"eng_us": "Online Game Modes", "fre_fr": "Modes de jeu en ligne", "spa_mx": "Modos de juego en l\u00ednea"},
+    "Online": _ONLINE_MODES_CAPS,
+    "XBOX_ONLINE_MENU": _ONLINE_MODES_CAPS,
+    "GM_Online": _ONLINE_MODES,
+    "VP_online": _ONLINE_MODES,
+    "XBoxLive": _ONLINE_MODES,
     # the demo's "Quit Demo" main menu item, shown by patch_main_menu; the runtime quits to the desktop
-    "QuitDemo": {"eng_us": "QUIT TO DESKTOP", "fre_fr": "QUITTER VERS LE BUREAU", "spa_mx": "SALIR AL ESCRITORIO"},
+    "QuitDemo": {"eng_us": "QUIT TO DESKTOP", "fre_fr": "QUITTER VERS LE BUREAU", "spa_mx": "SALIR AL ESCRITORIO",
+                 "ger_de": "ZUR\u00dcCK ZUM DESKTOP", "ita_it": "ESCI AL DESKTOP", "spa_es": "SALIR AL ESCRITORIO",
+                 "pol_pl": "WYJD\u0179 DO PULPITU", "rus_ru": "\u0412\u042b\u0425\u041e\u0414 \u041d\u0410 \u0420\u0410\u0411\u041e\u0427\u0418\u0419 \u0421\u0422\u041e\u041b",
+                 "cze_cz": "UKON\u010cIT NA PLOCHU", "hun_hu": "KIL\u00c9P\u00c9S AZ ASZTALRA"},
     "DemoStringQuit": {"eng_us": "Are you sure you want to quit FIFA 10?",
                        "fre_fr": "Voulez-vous vraiment quitter FIFA 10 ?",
-                       "spa_mx": "\u00bfSeguro que deseas salir de FIFA 10?"},
+                       "spa_mx": "\u00bfSeguro que deseas salir de FIFA 10?",
+                       "ger_de": "Willst du FIFA 10 wirklich beenden?",
+                       "ita_it": "Sei sicuro di voler uscire da FIFA 10?",
+                       "spa_es": "\u00bfSeguro que quieres salir de FIFA 10?",
+                       "pol_pl": "Czy na pewno chcesz wyj\u015b\u0107 z gry FIFA 10?",
+                       "rus_ru": "\u0412\u044b \u0443\u0432\u0435\u0440\u0435\u043d\u044b, \u0447\u0442\u043e \u0445\u043e\u0442\u0438\u0442\u0435 \u0432\u044b\u0439\u0442\u0438 \u0438\u0437 FIFA 10?",
+                       "cze_cz": "Opravdu chcete ukon\u010dit FIFA 10?",
+                       "hun_hu": "Biztosan ki akarsz l\u00e9pni a FIFA 10-b\u0151l?"},
+    # "signed in to Xbox LIVE to connect to the EA servers" where the word order keeps the service in
+    # (the other languages: _SIGNIN_RULES)
+    "OSDK_SIGNIN_PLATFORM_REQUIRED": {
+        "ger_de": "Du musst bei den EA-Servern angemeldet sein.",
+        "pol_pl": "Musisz si\u0119 zalogowa\u0107 do serwer\u00f3w EA.",
+        "rus_ru": "\u041d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e \u0432\u043e\u0439\u0442\u0438 \u043d\u0430 \u0441\u0435\u0440\u0432\u0435\u0440 EA.",
+        "cze_cz": "Mus\u00edte b\u00fdt p\u0159ihl\u00e1\u0161eni k server\u016fm EA.",
+        "hun_hu": "Be kell jelentkezned az EA szerverekre."},
 }
 
 
-def patch_text(text: bytes) -> bytes:
-    for pat, rep in TEXT_RULES:
-        text = re.sub(pat, rep, text)
+def patch_text(text: bytes, lang: str | None = None) -> bytes:
+    """TEXT_RULES on one string of language database `lang` (rules naming languages apply to those only)."""
+    for rule in TEXT_RULES:
+        if len(rule) == 3 and lang is not None and lang not in rule[2]:
+            continue
+        text = re.sub(rule[0], rule[1], text)
     return text
 
 
@@ -109,17 +197,40 @@ def patch_text(text: bytes) -> bytes:
 # Face buttons only after a word that introduces one ("press A", "appuyez sur A", "presiona A"),
 # so the article "A" stays. Xbox -> PS3: A Cross, B Circle, X Square, Y Triangle, LB/RB L1/R1,
 # LT/RT L2/R2, BACK SELECT.
+def _names(cross, circle, square, triangle):
+    return {b"A": cross.encode("utf-8"), b"B": circle.encode("utf-8"), b"X": square.encode("utf-8"), b"Y": triangle.encode("utf-8")}
+
+
 PS_FACE = {
-    "eng_us": {b"A": b"Cross", b"B": b"Circle", b"X": b"Square", b"Y": b"Triangle"},
-    "fre_fr": {b"A": b"Croix", b"B": b"Rond", b"X": b"Carr\xc3\xa9", b"Y": b"Triangle"},
-    "spa_mx": {b"A": b"X", b"B": b"C\xc3\xadrculo", b"X": b"Cuadrado", b"Y": b"Tri\xc3\xa1ngulo"},
+    "eng_us": _names("Cross", "Circle", "Square", "Triangle"),
+    "fre_fr": _names("Croix", "Rond", "Carré", "Triangle"),
+    "spa_mx": _names("X", "Círculo", "Cuadrado", "Triángulo"),
+    # the European discs' languages
+    "spa_es": _names("X", "Círculo", "Cuadrado", "Triángulo"),
+    "ger_de": _names("Kreuz", "Kreis", "Quadrat", "Dreieck"),
+    "ita_it": _names("croce", "cerchio", "quadrato", "triangolo"),
+    "pol_pl": _names("krzyżyk", "kółko", "kwadrat", "trójkąt"),
+    "rus_ru": _names("«крестик»", "«кружок»", "«квадрат»", "«треугольник»"),
+    "cze_cz": _names("křížek", "kolečko", "čtverec", "trojúhelník"),
+    "hun_hu": _names("kereszt", "kör", "négyzet", "háromszög"),
 }
+_WORD_START = rb"(?<![\w\x80-\xff])"   # (not after a letter: byte patterns' \b doesn't know UTF-8 letters)
 PS_FACE_LEAD = {
     "eng_us": rb"\b(?:[Pp]ress(?:ing|ed)?|[Hh]old(?:ing)?|[Tt]ap(?:ping|ped)?|and|plus|or)",
     "fre_fr": rb"\b(?:sur|et|ou|[Mm]aintenez|[Mm]aintenant|enfonc\xc3\xa9e?)",
     "spa_mx": rb"\b(?:[Pp]resiona(?:ndo|do|r|s)?|[Pp]ulsa(?:ndo|r|s)?|[Mm]ant\xc3\xa9n|[Mm]anteniendo|[Mm]antener|"
               rb"[Mm]antengas|[Tt]oca|y|o)",
 }
+PS_FACE_LEAD["spa_es"] = rb"(?:" + PS_FACE_LEAD["spa_mx"] + rb"|\b(?:[Mm]antienes|[Pp]resionas))"
+PS_FACE_LEAD.update({lang: _WORD_START + ("(?:" + words + ")").encode("utf-8") for lang, words in {
+    "ger_de": "[Dd]rücke|[Dd]rückst|[Hh]alte|[Hh]ältst|[Aa]ntippen von|du|mit|dazu|erneut|und|jederzeit|Nächstes",
+    "ita_it": "pulsante|pulsanti|[Pp]remi|premuto|e|o",
+    "pol_pl": "przycisk|przycisku|przyciskiem",
+    "rus_ru": "кнопку|кнопки|кнопкой|Нажмите|нажмите|нажм\\.|удерживайте|удерживать|нажатой|и|или",
+    "cze_cz": "tlačítka|tlačítko|tlačítkem|tlačítku|držte",
+}.items()})
+# Hungarian: "nyomd meg az A gombot" -> "nyomd meg a kereszt gombot" (the article follows the new name)
+_HUN_BUTTON = re.compile(rb"(?<![\w\x80-\xff])([Aa])z?(\x20|\xc2\xa0)([ABXY])(?=\x20gomb)")
 # Shoulders: a DualShock's buttons are the Xbox pad's in place (bumpers L1/R1, triggers L2/R2;
 # sprint = RT = R2), as the button icons are labelled.
 PS_OTHER = [
@@ -135,11 +246,43 @@ def patch_text_playstation(sid: str, lang: str, text: bytes) -> bytes:
     if not sid.startswith("TutorialVideo_") or lang not in PS_FACE:
         return text
     face = PS_FACE[lang]
-    text = re.sub(PS_FACE_LEAD[lang] + rb"((?:\x20|\xc2\xa0)(?:and hold |longuement sur |el bot\xc3\xb3n )?)([ABXY])\b(?![\-'\x27])",
-                  lambda m: m.group(0)[:m.start(2) - m.start(0)] + face[m.group(2)], text)
+    if lang == "hun_hu":
+        text = _HUN_BUTTON.sub(lambda m: m.group(1) + m.group(2) + face[m.group(3)], text)
+    else:
+        text = re.sub(PS_FACE_LEAD[lang] + rb"((?:\x20|\xc2\xa0)(?:and hold |longuement sur |el bot\xc3\xb3n )?)([ABXY])\b(?![\-'\x27])",
+                      lambda m: m.group(0)[:m.start(2) - m.start(0)] + face[m.group(2)], text)
     for pat, rep in PS_OTHER:
         text = re.sub(pat, rep, text)
     return text
+
+
+# The game's text language (--language, e.g. ger_de): locale.big's locale.ini lists the disc's languages
+# (AVAILABLE_LANG_n = ger,de) and the default; the game shows the console's language when the disc has
+# it, else the default, or (Es/Cs/Hu disc, USE_LANGUAGE_SELECT = 1) asks. With only the chosen language
+# listed it shows that one. None: the disc's own locale.ini.
+LANGUAGE = None
+
+
+def disc_languages(data_root: str) -> list[str]:
+    """The text languages on the disc, e.g. ["fre_fr", "ger_de", "ita_it"] (default first)."""
+    blob = open(os.path.join(data_root, "data", "loc", "locale.big"), "rb").read()
+    for name, off, size in big4.read_index(blob)[0]:
+        if name == "locale.ini":
+            ini = blob[off:off + size].decode("latin1")
+            default = re.search(r"(?m)^DEFAULT_LANGUAGE\s*=\s*(\w+),(\w+)", ini)
+            langs = [f"{a}_{b}" for a, b in re.findall(r"(?m)^AVAILABLE_LANG_\d+\s*=\s*(\w+),(\w+)", ini)]
+            if default and f"{default.group(1)}_{default.group(2)}" in langs:
+                langs.remove(f"{default.group(1)}_{default.group(2)}")
+                langs.insert(0, f"{default.group(1)}_{default.group(2)}")
+            return langs
+    return []
+
+
+def restrict_language(ini: str, lang: str) -> str:
+    code = lang.replace("_", ",")
+    ini = re.sub(r"(?m)^USE_LANGUAGE_SELECT\s*=.*$", "USE_LANGUAGE_SELECT = 0", ini)
+    ini = re.sub(r"(?m)^AVAILABLE_LANG_\d+\s*=.*(?:\r?\n|$)", "", ini)
+    return re.sub(r"(?m)^DEFAULT_LANGUAGE\s*=.*$", f"DEFAULT_LANGUAGE = {code}\r\nAVAILABLE_LANG_1 = {code}", ini)
 
 
 def build_locale(data_root: str, report: list, style: str | None = None, dst: str | None = None) -> None:
@@ -149,11 +292,14 @@ def build_locale(data_root: str, report: list, style: str | None = None, dst: st
     work = os.path.join(WORK, "locale_build" + (f"_{style}" if style else ""))
     for name, off, size in files:
         body = blob[off:off + size]
+        if name == "locale.ini" and LANGUAGE:
+            body = restrict_language(body.decode("latin1"), LANGUAGE).encode("latin1")
+            print(f"  {name}: language {LANGUAGE}")
         if name.endswith(".db"):
             db = LocDb(body)
             edits = {}
             for _, sid, text in db.records():
-                new = patch_text(text)
+                new = patch_text(text, os.path.basename(name)[:-3])
                 lang = os.path.basename(name)[:-3]
                 if sid.decode("utf-8") in STRING_EDITS and lang in STRING_EDITS[sid.decode("utf-8")]:
                     new = STRING_EDITS[sid.decode("utf-8")][lang].encode("utf-8")
@@ -724,7 +870,7 @@ def extract_ui_fonts(data_root: str) -> None:
 
 PS3_MOVIES = os.path.join(os.path.dirname(HERE), "ps3_movies")
 # (bumped when the mod's contents change: the launcher rebuilds older builds)
-BUILDER_VERSION = 1
+BUILDER_VERSION = 2   # 2: European discs' languages, "signed in to the EA servers", --language
 
 
 # EA's white DualShock icon in the PS3 copy: the PS3 button art's controller texture (128x64, the
@@ -805,13 +951,22 @@ def main():
     ap.add_argument("--ps3", help="your FIFA 10 PS3 copy (PS3_GAME\\USRDIR or a folder above it)")
     ap.add_argument("--out", help="output folder (default mods/out)")
     ap.add_argument("--work", help="scratch folder (default mods/work)")
+    ap.add_argument("--language", help="the game's text language, one of the disc's (e.g. eng_us, ger_de, hun_hu); "
+                                       "default: the game's own choice")
+    ap.add_argument("--text-only", action="store_true",
+                    help="only the text (locale.big) of an existing build: a new --language")
     args = ap.parse_args()
-    global OUT, PS3_DATA, PS3_MOVIES, WORK, REPORTS
+    global OUT, PS3_DATA, PS3_MOVIES, WORK, REPORTS, LANGUAGE
     if args.out:
         OUT = os.path.abspath(args.out)
     if args.work:
         WORK = REPORTS = os.path.abspath(args.work)
         os.makedirs(WORK, exist_ok=True)
+    if args.language:
+        langs = disc_languages(args.data)
+        if args.language not in langs:
+            raise SystemExit(f"--language {args.language}: this disc's languages are {', '.join(langs)}")
+        LANGUAGE = args.language
     if args.ps3:
         usrdir = find_ps3_usrdir(args.ps3)
         if usrdir is None:
@@ -826,6 +981,16 @@ def main():
         print("PS3 controller icon: " + ("from the PS3 copy" if make_buttons.PS3_ICON_IMAGE else "not found (drawn)"))
     if args.playstation_extras:
         build_playstation_extras(args.data, os.path.join(OUT, "buttons", "playstation"))
+        return
+    if args.text_only:
+        report = []
+        print("text:")
+        build_locale(args.data, report)
+        ps_dir = os.path.join(OUT, "buttons", "playstation")
+        if os.path.isdir(ps_dir):
+            print("text (PlayStation style):")
+            build_locale(args.data, [], "playstation", os.path.join(ps_dir, "data", "loc", "locale.big"))
+        write_stamp(args)
         return
     report = []
     print("text:")
@@ -849,10 +1014,14 @@ def main():
     with open(os.path.join(REPORTS, "out_text_changes.tsv"), "w", encoding="utf-8") as f:
         f.write("\n".join(report) + "\n")
     print(f"{len(report)} strings changed; list in {os.path.join(REPORTS, 'out_text_changes.tsv')}")
-    # what this build was made from (the launcher rebuilds when it changes)
+    write_stamp(args)
+
+
+def write_stamp(args) -> None:
+    """What this build was made from (the launcher rebuilds when it changes)."""
     with open(os.path.join(OUT, "mod_build.txt"), "w", encoding="utf-8") as f:
         f.write(f"version={BUILDER_VERSION}\ndata={os.path.abspath(args.data)}\n"
-                f"ps3={PS3_DATA if os.path.isdir(PS3_DATA) else ''}\n")
+                f"ps3={PS3_DATA if os.path.isdir(PS3_DATA) else ''}\nlanguage={LANGUAGE or ''}\n")
 
 
 if __name__ == "__main__":

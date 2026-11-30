@@ -19,5 +19,5 @@ $headerArg = if ((Test-Path $header) -and -not $NoArt) { "/resource:$header,head
   /r:System.Web.Extensions.dll /r:System.IO.Compression.dll `
   $headerArg `
   (Join-Path $PSScriptRoot "Launcher.cs") (Join-Path $PSScriptRoot "Discord.cs") (Join-Path $PSScriptRoot "XboxIso.cs") `
-  (Join-Path $PSScriptRoot "Updater.cs") $info
+  (Join-Path $PSScriptRoot "Updater.cs") (Join-Path $PSScriptRoot "Ps3Iso.cs") $info
 if ($LASTEXITCODE -eq 0) { "built $out (version $version)" } else { "build failed ($LASTEXITCODE)" }

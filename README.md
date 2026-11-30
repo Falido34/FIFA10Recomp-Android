@@ -5,8 +5,10 @@ PowerPC code to x86-64 with the [ReXGlue SDK](https://github.com/rexglue/rexglue
 original game logic natively instead of emulating the console's CPU, with a modern Direct3D 12
 renderer, online play through its own server, and a PlayStation-style option for the menus.
 
-> **No game files are included.** You need your own copy of FIFA 10 for Xbox 360 (the **USA**
-> disc: *FIFA Soccer 10*). The recompiled code matches that exact disc, so other versions won't run.
+> **No game files are included.** You need your own copy of FIFA 10 for Xbox 360: the **USA** disc
+> (*FIFA Soccer 10*: English, French, Spanish) or one of the three **European** discs (*FIFA 10*:
+> English/Polish/Russian, French/German/Italian, Spanish/Czech/Hungarian). They are all the same build
+> of the game, so players with any of them play together online. Other versions won't run.
 > This project isn't affiliated with or endorsed by Electronic Arts.
 
 ## Features
@@ -46,6 +48,10 @@ renderer, online play through its own server, and a PlayStation-style option for
 - The launcher unpacks your FIFA 10 ISO itself (drag it onto the window, or click "ISO file..."),
   checks that it's the right version, and builds the PlayStation-style mod from your game files on
   first start.
+- A Language choice among your disc's three languages (menus and text; the commentary language is
+  in the game's settings).
+- Your FIFA 10 PS3 copy (USA or Europe, a folder or a disc image: an encrypted Redump image needs its
+  `.dkey` beside it) adds EA's PS3 button art and the PS3 tutorial videos.
 - Online username, hosting or joining a server, and the renderer choice.
 - Updates itself: an installed launcher checks this repository's latest release when it starts and
   offers an Update button (it verifies the download against GitHub's SHA-256 and keeps your settings,
@@ -76,7 +82,8 @@ You need:
 - Visual Studio 2022 with the C++ workload and its Clang tools (Visual Studio 18 lacks the compiler
   this project needs);
 - CMake 3.25 or later, Ninja, Git, and Python 3.12 with Pillow;
-- your FIFA 10 USA disc's files (the launcher's "ISO file..." button or any XISO tool unpacks them).
+- your FIFA 10 disc's files (USA or Europe; the code is recompiled from the USA disc's, which
+  `game\assets` needs: the launcher's "ISO file..." button or any XISO tool unpacks them).
 
 Run these from **"x64 Native Tools Command Prompt for VS 2022"** at the repository root:
 

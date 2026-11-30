@@ -50,7 +50,8 @@ endif()
 
 # Guest module (fifadllzf.xex) needs a few host symbols the SDK does not ship.
 if(TARGET fifa10_fifadllzf)
-    target_sources(fifa10_fifadllzf PRIVATE src/platform_stubs.cpp src/host_math.cpp src/probes.cpp src/settings_tab.cpp)
+    target_sources(fifa10_fifadllzf PRIVATE src/platform_stubs.cpp src/host_math.cpp src/probes.cpp src/settings_tab.cpp
+                   src/disc_compat.cpp)   # (European discs: see the file)
     if(WIN32)
         target_sources(fifa10_fifadllzf PRIVATE res/fifadllzf.rc)
     endif()

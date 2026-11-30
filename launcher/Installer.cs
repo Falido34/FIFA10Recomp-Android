@@ -351,7 +351,7 @@ class SetupForm : Form {
             Para("This installs FIFA 10 PC, the unofficial recompiled PC port of FIFA 10 for Xbox 360: the game, " +
                  "its launcher, online play and the PlayStation-style menus.\r\n\r\n" +
                  "The game's own files come from your copy of FIFA 10: the first time you start it, the launcher " +
-                 "asks for its disc image (an .iso file of the USA disc) and unpacks it.\r\n\r\n" +
+                 "asks for its disc image (an .iso file of the USA disc or of a European one) and unpacks it.\r\n\r\n" +
                  "Space needed: " + Product.Gb(programBytes) + " for the program, and about 6.3 GB for the game files.", 44, 200)
         };
 
@@ -636,7 +636,7 @@ static class Uninstaller {
         try { foreach (string f in Directory.GetFiles(dir, "*.log")) File.Delete(f); } catch { }
         // out\ (frame captures), mods\ (the PlayStation-style mod the launcher built from the game files),
         // and the mod builder with its Python (anything Python left there)
-        foreach (string sub in new[] { "out", "mods", "modtools", "python", "update" })
+        foreach (string sub in new[] { "out", "mods", "modtools", "python", "update", "ps3_copy" })
             try { if (Directory.Exists(Path.Combine(dir, sub))) Directory.Delete(Path.Combine(dir, sub), true); } catch { }
         // (the launcher's updater: the exe it replaced)
         try { foreach (string f in Directory.GetFiles(dir, "*.old")) File.Delete(f); } catch { }

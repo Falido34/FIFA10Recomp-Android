@@ -40,6 +40,7 @@ static class Program {
         Application.SetCompatibleTextRenderingDefault(false);
         var form = new LauncherForm();
         if (Environment.GetCommandLineArgs().Any(a => a == "--build-mod")) form.BuildModAndExit();
+        if (args.Length >= 2 && args[0] == "--extract-ps3") form.ExtractPs3AndExit(args[1]);
         Application.Run(form);
         return 0;
     }
@@ -55,6 +56,7 @@ class LauncherSettings {
     public string PublicIp = "";
     public bool FirewallDone = false;
     public string Renderer = "regpu";     // regpu (default) | xenos (launcher.ini renderer=)
+    public string Language = "";          // the game's text language (eng_us, ger_de...); "" = automatic
     public bool CheckUpdates = true;      // installed copies: look for a newer release on start (Updater.cs)
     public string UpdatedTo = "";         // the release tag the last update installed
     // 2: ReGPU is the default renderer. Launchers before it saved "renderer=xenos" (and the game's
@@ -86,6 +88,7 @@ class LauncherSettings {
                 else if (k == "firewall") s.FirewallDone = v == "1";
                 else if (k == "discord_app_id" && v.Length > 0) s.DiscordAppId = v;
                 else if (k == "renderer" && v.Length > 0) s.Renderer = v;
+                else if (k == "language") s.Language = v;
                 else if (k == "check_updates") s.CheckUpdates = v != "0";
                 else if (k == "updated_to") s.UpdatedTo = v;
                 else if (k == "settings_version") int.TryParse(v, out s.Version);
@@ -128,7 +131,7 @@ class LauncherSettings {
                 "server_address=" + ServerAddress, "public_ip=" + PublicIp, "firewall=" + (FirewallDone ? "1" : "0"),
                 // only written when it differs from the built-in id (so a new build's id applies)
                 "discord_app_id=" + (DiscordAppId != BuiltInDiscordAppId ? DiscordAppId : ""),
-                "renderer=" + Renderer, "check_updates=" + (CheckUpdates ? "1" : "0"), "updated_to=" + UpdatedTo,
+                "renderer=" + Renderer, "language=" + Language, "check_updates=" + (CheckUpdates ? "1" : "0"), "updated_to=" + UpdatedTo,
                 "settings_version=" + CurrentVersion }, Encoding.UTF8);
         } catch { }
     }
@@ -258,6 +261,9 @@ class LauncherForm : Form {
     // the mod build (installed game: see ModNeedsBuild)
     FlatButton ps3Button, ps3ClearButton;
     Label ps3Label;
+    ComboBox languageBox;
+    List<string> languageCodes = new List<string>();   // languageBox's items after "Automatic"
+    bool fillingLanguages;
     Process modProcess;
     bool modBuilding, playAfterModBuild, skipModThisRun, closeAfterModBuild;
     List<string> modLog = new List<string>();
@@ -329,7 +335,7 @@ class LauncherForm : Form {
 
         // game files
         // (an installed game builds its mod from the player's files: it gets a PS3 copy row)
-        int filesH = ModBuilderPresent ? 172 : 128, extra = filesH - 128;
+        int filesH = ModBuilderPresent ? 210 : 128, extra = filesH - 128;
         ClientSize = new Size(720, 850 + extra);
         var files = new Section("GAME FILES") { Location = new Point(x, y), Size = new Size(w, filesH) };
         files.Controls.Add(new Label { Text = "Your FIFA 10 disc: its ISO file (extracted for you, once), or a folder with its files",
@@ -350,6 +356,14 @@ class LauncherForm : Form {
             ps3Button = new FlatButton("PS3 copy...", false) { Location = new Point(546, 136), Size = new Size(108, 28) };
             ps3Button.Click += OnPs3;
             files.Controls.AddRange(new Control[] { ps3Label, ps3ClearButton, ps3Button });
+            // the game's text language: one of the disc's (applied by the mod build: build_mod.py --language)
+            files.Controls.Add(new Label { Text = "Language", Location = new Point(18, 178), AutoSize = true, Font = Theme.Medium(9.5f) });
+            languageBox = new ComboBox { Location = new Point(110, 174), Width = 260, DropDownStyle = ComboBoxStyle.DropDownList,
+                                         BackColor = Theme.Field, ForeColor = Theme.Text, FlatStyle = FlatStyle.Flat, Font = Theme.Medium(9.5f) };
+            languageBox.SelectedIndexChanged += OnLanguage;
+            files.Controls.Add(languageBox);
+            files.Controls.Add(new Label { Text = "Menus and text (commentary: in the game's settings)", Location = new Point(380, 178),
+                                           AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) });
         }
         Controls.Add(files);
         y += filesH + 14;
@@ -541,7 +555,91 @@ class LauncherForm : Form {
             dataStatus.Text = "✗  Not a FIFA 10 folder (missing " + string.Join(", ", missing) + ")";
             dataStatus.ForeColor = Theme.Red;
         }
+        if (languageBox != null) FillLanguages(ok ? d : null);
         return ok;
+    }
+
+    // ---------------------------------------------------------------- language
+    // Each disc has three text languages (locale.big's locale.ini: USA English/French/Spanish, Europe
+    // English/Polish/Russian, French/German/Italian, Spanish/Czech/Hungarian). The mod build makes the
+    // chosen one the game's (build_mod.py --language); "Automatic" is Windows' language when the disc has
+    // it, else the disc's default.
+    static readonly Dictionary<string, string> LanguageNames = new Dictionary<string, string> {
+        { "eng_us", "English" }, { "fre_fr", "Français" }, { "spa_mx", "Español (México)" }, { "spa_es", "Español (España)" },
+        { "ger_de", "Deutsch" }, { "ita_it", "Italiano" }, { "pol_pl", "Polski" }, { "rus_ru", "Русский" },
+        { "cze_cz", "Čeština" }, { "hun_hu", "Magyar" } };
+    static readonly Dictionary<string, string> WindowsLanguages = new Dictionary<string, string> {
+        { "en", "eng" }, { "fr", "fre" }, { "es", "spa" }, { "de", "ger" }, { "it", "ita" }, { "pl", "pol" }, { "ru", "rus" },
+        { "cs", "cze" }, { "hu", "hun" } };
+    static string LanguageName(string code) { return LanguageNames.ContainsKey(code) ? LanguageNames[code] : code; }
+
+    string languagesFor;                              // (DiscLanguages' cache)
+    List<string> languagesCached = new List<string>();
+
+    // The disc's text languages, its default first (none without the game files).
+    List<string> DiscLanguages(string dataRoot) {
+        if (dataRoot == null) return new List<string>();
+        if (string.Equals(languagesFor, dataRoot, StringComparison.OrdinalIgnoreCase)) return languagesCached;
+        var langs = new List<string>();
+        try {
+            byte[] big = File.ReadAllBytes(Path.Combine(dataRoot, "data", "loc", "locale.big"));
+            Func<int, int> be = o => big[o] << 24 | big[o + 1] << 16 | big[o + 2] << 8 | big[o + 3];
+            string magic = Encoding.ASCII.GetString(big, 0, 4);
+            if (magic == "BIG4" || magic == "BIGF") {
+                int count = be(8), pos = 16;
+                for (int i = 0; i < count; i++) {
+                    int off = be(pos), size = be(pos + 4), end = Array.IndexOf(big, (byte)0, pos + 8);
+                    string name = Encoding.ASCII.GetString(big, pos + 8, end - pos - 8);
+                    pos = end + 1;
+                    if (name != "locale.ini") continue;
+                    string ini = Encoding.ASCII.GetString(big, off, size);
+                    var def = System.Text.RegularExpressions.Regex.Match(ini, @"(?m)^DEFAULT_LANGUAGE\s*=\s*(\w+),(\w+)");
+                    foreach (System.Text.RegularExpressions.Match m in
+                             System.Text.RegularExpressions.Regex.Matches(ini, @"(?m)^AVAILABLE_LANG_\d+\s*=\s*(\w+),(\w+)"))
+                        langs.Add(m.Groups[1].Value + "_" + m.Groups[2].Value);
+                    string d = def.Success ? def.Groups[1].Value + "_" + def.Groups[2].Value : null;
+                    if (d != null && langs.Remove(d)) langs.Insert(0, d);
+                }
+            }
+        } catch { }
+        languagesFor = dataRoot;
+        languagesCached = langs;
+        return langs;
+    }
+
+    // The language the game gets: the chosen one, or Windows' / the disc's default ("": unknown disc).
+    string AutomaticLanguage(List<string> langs) {
+        if (langs.Count == 0) return "";
+        string win = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+        string prefix = WindowsLanguages.ContainsKey(win) ? WindowsLanguages[win] + "_" : null;
+        return langs.FirstOrDefault(l => prefix != null && l.StartsWith(prefix)) ?? langs[0];
+    }
+
+    string ResolvedLanguage() {
+        var langs = DiscLanguages(dataBox.Text.Trim().Trim('"'));
+        return langs.Contains(settings.Language) ? settings.Language : AutomaticLanguage(langs);
+    }
+
+    void FillLanguages(string dataRoot) {
+        var langs = DiscLanguages(dataRoot);
+        fillingLanguages = true;
+        languageBox.Items.Clear();
+        languageCodes = new List<string>(langs);
+        languageBox.Enabled = langs.Count > 0;
+        if (langs.Count > 0) {
+            languageBox.Items.Add("Automatic (" + LanguageName(AutomaticLanguage(langs)) + ")");
+            foreach (string l in langs) languageBox.Items.Add(LanguageName(l));
+            int at = langs.IndexOf(settings.Language);
+            languageBox.SelectedIndex = at >= 0 ? at + 1 : 0;
+        }
+        fillingLanguages = false;
+    }
+
+    void OnLanguage(object sender, EventArgs e) {
+        if (fillingLanguages || languageBox.SelectedIndex < 0) return;
+        settings.Language = languageBox.SelectedIndex == 0 ? "" : languageCodes[languageBox.SelectedIndex - 1];
+        settings.Save();
+        if (ModNeedsBuild()) SetStatus("The game switches to " + LanguageName(ResolvedLanguage()) + " when you press Play.", false);
     }
 
     bool ValidateUser() {
@@ -1019,27 +1117,45 @@ class LauncherForm : Form {
         return norm(a) == norm(b);
     }
 
-    bool ModNeedsBuild() {
-        if (!ModBuilderPresent) return false;
+    // What the mod in ModDir was built from (mod_build.txt), or null.
+    static Dictionary<string, string> ReadModStamp() {
         var stamp = new Dictionary<string, string>();
         try {
             foreach (string line in File.ReadAllLines(Path.Combine(ModDir, "mod_build.txt"))) {
                 int eq = line.IndexOf('=');
                 if (eq > 0) stamp[line.Substring(0, eq)] = line.Substring(eq + 1);
             }
-        } catch { return true; }
+        } catch { return null; }
+        return stamp;
+    }
+
+    // The mod is missing, or was built from other game files, PS3 copy or builder version (a full
+    // build), or another language (textOnly: only its text is rebuilt).
+    bool ModNeedsBuild() { bool textOnly; return ModNeedsBuild(out textOnly); }
+    bool ModNeedsBuild(out bool textOnly) {
+        textOnly = false;
+        if (!ModBuilderPresent) return false;
+        var stamp = ReadModStamp();
+        if (stamp == null) return true;
         string version = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(ModScript), @"BUILDER_VERSION\s*=\s*(\d+)").Groups[1].Value;
         Func<string, string> get = k => stamp.ContainsKey(k) ? stamp[k] : "";
-        return get("version") != version || !SamePath(get("data"), dataBox.Text.Trim().Trim('"')) ||
-               !SamePath(get("ps3"), FindPs3UsrDir(settings.Ps3Root) ?? "");
+        bool full = get("version") != version || !SamePath(get("data"), dataBox.Text.Trim().Trim('"')) ||
+                    !SamePath(get("ps3"), FindPs3UsrDir(settings.Ps3Root) ?? "");
+        bool language = get("language") != ResolvedLanguage();
+        textOnly = !full && language;
+        return full || language;
     }
 
     static string Arg(string s) { return "\"" + s + (s.EndsWith("\\") ? "\\" : "") + "\""; }
 
     void StartModBuild() {
         string usr = FindPs3UsrDir(settings.Ps3Root);
+        bool textOnly;
+        ModNeedsBuild(out textOnly);
+        string language = ResolvedLanguage();
         string args = "-I -B " + Arg(ModScript) + " --data " + Arg(dataBox.Text.Trim().Trim('"')) + " --out " + Arg(ModDir) +
-                      " --work " + Arg(Path.Combine(Path.GetTempPath(), "fifa10_mod_work")) + (usr != null ? " --ps3 " + Arg(usr) : "");
+                      " --work " + Arg(Path.Combine(Path.GetTempPath(), "fifa10_mod_work")) + (usr != null ? " --ps3 " + Arg(usr) : "") +
+                      (language.Length > 0 ? " --language " + language : "") + (textOnly ? " --text-only" : "");
         var psi = new ProcessStartInfo(ModPython, args) {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppDir.Path,
             RedirectStandardOutput = true, RedirectStandardError = true,
@@ -1069,6 +1185,11 @@ class LauncherForm : Form {
         extractBar.Fraction = 0.02;
         extractBar.Visible = true;
         dataStatus.ForeColor = Theme.Text;
+        if (textOnly) {
+            dataStatus.Text = "Switching the game to " + LanguageName(language) + "...";
+            SetStatus("Switching the game's menus and text to " + LanguageName(language) + " (a few seconds).", false);
+            return;
+        }
         dataStatus.Text = "Building the PlayStation-style menus from your game files...";
         SetStatus("Building the PlayStation-style menus from your game files (once, about a minute" +
                   (usr != null ? "; longer while the PS3 tutorial videos are copied" : "") + ").", false);
@@ -1146,7 +1267,7 @@ class LauncherForm : Form {
             ps3Label.ForeColor = Theme.Green;
         } else {
             ps3Label.Text = settings.Ps3Root.Length > 0 ? "PS3 copy not found: " + settings.Ps3Root
-                                                         : "Optional: your FIFA 10 PS3 copy adds EA's PS3 button art and tutorial videos";
+                                                         : "Optional: your FIFA 10 PS3 copy (disc image or folder) adds EA's PS3 button art and tutorial videos";
             ps3Label.ForeColor = settings.Ps3Root.Length > 0 ? Theme.Red : Theme.Dim;
         }
         ps3ClearButton.Visible = settings.Ps3Root.Length > 0;
@@ -1161,7 +1282,23 @@ class LauncherForm : Form {
                       " when you press Play.", false);
     }
 
+    // "PS3 copy...": a disc image (copied out once: StartPs3Extract) or a folder.
     void OnPs3(object sender, EventArgs e) {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Disc image (.iso)...", null, delegate { ChoosePs3Iso(); });
+        menu.Items.Add("Folder...", null, delegate { ChoosePs3Folder(); });
+        menu.Show(ps3Button, new Point(0, ps3Button.Height));
+    }
+
+    void ChoosePs3Iso() {
+        using (var dlg = new OpenFileDialog()) {
+            dlg.Title = "Select your FIFA 10 PS3 disc image";
+            dlg.Filter = "PS3 disc image (*.iso)|*.iso|All files (*.*)|*.*";
+            if (dlg.ShowDialog(this) == DialogResult.OK) StartPs3Extract(dlg.FileName);
+        }
+    }
+
+    void ChoosePs3Folder() {
         using (var dlg = new FolderBrowserDialog()) {
             dlg.Description = "Select your FIFA 10 PS3 copy: its folder with PS3_GAME (or PS3_GAME\\USRDIR). " +
                               "EA's PS3 button art and the PS3 tutorial videos are taken from it.";
@@ -1179,10 +1316,20 @@ class LauncherForm : Form {
     }
 
     // ---------------------------------------------------------------- ISO extraction
-    // The disc this port is recompiled from, FIFA Soccer 10 (USA): another version's code differs, and
-    // the recompiled game can't run it.
-    const string KnownDefaultXexSha1 = "2d7fe58bb8be6553bdd4d70a33c1bb88227ca3c7";
-    const string KnownDllXexSha1 = "e6df51f65207560304cfd8631bfcf85d820e6a0e";
+    // The discs this port runs: FIFA Soccer 10 (USA), whose code it is recompiled from, and the three
+    // FIFA 10 (Europe) discs, the same build of the game (game/src/disc_compat.cpp). Another version's
+    // code differs, and the recompiled game can't run it. {default.xex SHA-1, fifadllzf.xex SHA-1, name}
+    static readonly string[][] KnownDiscs = {
+        new[] { "2d7fe58bb8be6553bdd4d70a33c1bb88227ca3c7", "e6df51f65207560304cfd8631bfcf85d820e6a0e", "FIFA Soccer 10 (USA)" },
+        new[] { "4afbc5e9a34a424f02e01778300794a7e14293fd", "30f61ad1fb709503091d982b7c092f46be603468", "FIFA 10 (Europe) English, Polish, Russian" },
+        new[] { "a71a123ed3a6236e765debddee52ccae6ecdaf13", "cbc745ee518e23d5c5017928fc91c52ae8c1737f", "FIFA 10 (Europe) French, German, Italian" },
+        new[] { "bb947d3404221394fc09d45de52e24f2e0229d47", "d9a78aafb267e491cef21eadbd9478361d574342", "FIFA 10 (Europe) Spanish, Czech, Hungarian" },
+    };
+
+    static string KnownDisc(string exeSha1, string dllSha1) {
+        var d = KnownDiscs.FirstOrDefault(k => k[0] == exeSha1 && k[1] == dllSha1);
+        return d == null ? null : d[2];
+    }
 
     static bool IsIsoPath(string p) {
         return p.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && File.Exists(p);
@@ -1222,6 +1369,7 @@ class LauncherForm : Form {
         try {
             image = XboxIso.Open(iso);
             if (image == null) {
+                if (IsPs3Iso(iso)) { StartPs3Extract(iso); return; }   // (a PS3 copy: see Ps3Iso.cs)
                 MessageBox.Show(this, Path.GetFileName(iso) + " isn't an Xbox 360 disc image.", "FIFA 10 Launcher",
                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
@@ -1242,9 +1390,10 @@ class LauncherForm : Form {
                                 "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
-            if (XboxIso.Sha1(image.ReadFile(exe)) != KnownDefaultXexSha1 || XboxIso.Sha1(image.ReadFile(dll)) != KnownDllXexSha1) {
-                var r = MessageBox.Show(this, "This is a different version of FIFA 10 than the one this port was made from " +
-                                        "(FIFA Soccer 10, USA disc). Its game code differs, so it will most likely not start.\r\n\r\n" +
+            if (KnownDisc(XboxIso.Sha1(image.ReadFile(exe)), XboxIso.Sha1(image.ReadFile(dll))) == null) {
+                var r = MessageBox.Show(this, "This is a different version of FIFA 10 than the ones this port runs (FIFA Soccer 10 " +
+                                        "USA, and the three FIFA 10 Europe discs: English/Polish/Russian, French/German/Italian, " +
+                                        "Spanish/Czech/Hungarian). Its game code differs, so it will most likely not start.\r\n\r\n" +
                                         "Extract it anyway?", "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                 if (r != DialogResult.Yes) return;
             }
@@ -1371,6 +1520,179 @@ class LauncherForm : Form {
             SetStatus("Extracting stopped. Choosing the ISO again continues where it stopped.", false);
         }
         ValidateData();
+    }
+
+    // ---------------------------------------------------------------- PS3 copy from a disc image
+    // Copies what the mod builder uses (Ps3Iso.cs) into <launcher>\ps3_copy once; that folder becomes the
+    // PS3 copy. Encrypted (Redump) images need the disc's .dkey: one beside the image is found by itself.
+    static string Ps3CopyDir { get { return Path.Combine(AppDir.Path, "ps3_copy"); } }
+    bool closeAfterPs3Extract;   // (testing: --extract-ps3)
+
+    static bool IsPs3Iso(string path) {
+        try { using (var p = Ps3Iso.Open(path)) return p != null; } catch { return false; }
+    }
+
+    static bool Ps3Wanted(string path) {
+        string p = path.ToLowerInvariant();
+        return p == @"ps3_game\usrdir\data0.big" || p == @"ps3_game\usrdir\data1.big" ||
+               (p.StartsWith(@"ps3_game\usrdir\data\movies\") && p.EndsWith(".vp6"));
+    }
+
+    // A disc key that decrypts the image (its data0.big then starts "BIG"): a .dkey beside it (the image's
+    // own name first), else one the player picks.
+    bool FindDiscKey(Ps3Iso image, Ps3Iso.Entry probe, string iso, bool ask) {
+        Func<byte[], bool> fits = k => {
+            if (k == null) return false;
+            image.SetKey(k);
+            byte[] s = image.FirstSector(probe);
+            return s[0] == 'B' && s[1] == 'I' && s[2] == 'G';
+        };
+        var candidates = new List<string> { Path.ChangeExtension(iso, ".dkey") };
+        try { candidates.AddRange(Directory.GetFiles(Path.GetDirectoryName(Path.GetFullPath(iso)), "*.dkey")); } catch { }
+        foreach (string c in candidates.Distinct(StringComparer.OrdinalIgnoreCase)) {
+            try { if (File.Exists(c) && fits(Ps3Iso.ParseKey(File.ReadAllText(c)))) return true; } catch { }
+        }
+        while (ask) {
+            var r = MessageBox.Show(this, Path.GetFileName(iso) + " is encrypted, as PS3 disc images from Redump are. Its disc key " +
+                                    "(a .dkey file, also from Redump) unlocks it.\r\n\r\nChoose the .dkey file now?",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (r != DialogResult.Yes) return false;
+            using (var dlg = new OpenFileDialog()) {
+                dlg.Title = "Select the disc key (.dkey) of " + Path.GetFileName(iso);
+                dlg.Filter = "Disc key (*.dkey)|*.dkey|All files (*.*)|*.*";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return false;
+                try { if (fits(Ps3Iso.ParseKey(File.ReadAllText(dlg.FileName)))) return true; } catch { }
+            }
+            MessageBox.Show(this, "That key doesn't unlock this disc image. Choose the .dkey made for this exact disc.",
+                            "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        return false;
+    }
+
+    void StartPs3Extract(string iso) {
+        if (extracting) return;
+        bool ask = !closeAfterPs3Extract;
+        Action<string> fail = text => {
+            if (ask) MessageBox.Show(this, text, "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else { modLog.Add(text); FinishPs3Extract(null, false, text); }
+        };
+        if (!ModBuilderPresent) {
+            fail("A PS3 copy is used when the launcher builds the PlayStation-style menus, which an installed FIFA 10 PC does.");
+            return;
+        }
+        Ps3Iso image = null;
+        bool started = false;
+        try {
+            image = Ps3Iso.Open(iso);
+            if (image == null) { fail(Path.GetFileName(iso) + " isn't a PS3 disc image."); return; }
+            var files = image.Files();
+            var wanted = files.Where(f => Ps3Wanted(f.Path)).ToList();
+            var data0 = wanted.FirstOrDefault(f => f.Path.EndsWith(@"USRDIR\data0.big", StringComparison.OrdinalIgnoreCase));
+            if (data0 == null || !wanted.Any(f => f.Path.EndsWith(@"USRDIR\data1.big", StringComparison.OrdinalIgnoreCase))) {
+                fail(Path.GetFileName(iso) + " isn't a FIFA 10 PS3 disc (no data0.big and data1.big in PS3_GAME\\USRDIR).");
+                return;
+            }
+            if (image.Encrypted && !FindDiscKey(image, data0, iso, ask)) {
+                if (!ask) fail("no disc key (.dkey) beside " + iso);
+                return;
+            }
+            long total = wanted.Sum(f => f.Size), needed = 0;
+            string dest = Ps3CopyDir;
+            foreach (var f in wanted) {
+                string path = Path.Combine(dest, f.Path);
+                if (!(File.Exists(path) && new FileInfo(path).Length == f.Size)) needed += f.Size;
+            }
+            try {
+                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))).AvailableFreeSpace;
+                if (free < needed + (64L << 20)) {
+                    fail("Not enough free space: the PS3 button art and tutorial videos need " + Gb(needed) + ", and " + Gb(free) + " is free.");
+                    return;
+                }
+            } catch { }
+            extracting = true;
+            cancelExtract = false;
+            isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = false;
+            ps3Button.Enabled = ps3ClearButton.Enabled = false;
+            extractBar.Fraction = 0;
+            extractBar.Visible = true;
+            ps3Label.ForeColor = Theme.Text;
+            ps3Label.Text = "Copying from the PS3 disc image...";
+            SetStatus("Copying EA's PS3 button art and tutorial videos from " + Path.GetFileName(iso) + " (" + Gb(total) + ", once).", false);
+            var img = image;
+            extractThread = new System.Threading.Thread(() => ExtractPs3Files(img, wanted, dest, total)) { IsBackground = true };
+            extractThread.Start();
+            started = true;
+        } catch (Exception ex) {
+            fail("Couldn't read " + Path.GetFileName(iso) + ":\r\n" + ex.Message);
+        } finally {
+            if (!started && image != null) image.Dispose();
+        }
+    }
+
+    // (extraction thread) as ExtractFiles: .part files, renamed when complete
+    void ExtractPs3Files(Ps3Iso image, List<Ps3Iso.Entry> files, string dest, long total) {
+        string error = null;
+        bool complete = false;
+        long copied = 0;
+        var lastReport = DateTime.MinValue;
+        try {
+            foreach (var f in files) {
+                string path = Path.Combine(dest, f.Path);
+                if (File.Exists(path) && new FileInfo(path).Length == f.Size) { copied += f.Size; continue; }
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string part = path + ".part";
+                bool finished;
+                using (var output = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)) {
+                    string name = Path.GetFileName(f.Path);
+                    finished = image.CopyFile(f, output, n => {
+                        copied += n;
+                        if ((DateTime.UtcNow - lastReport).TotalMilliseconds < 150) return;
+                        lastReport = DateTime.UtcNow;
+                        long c = copied;
+                        UiPost(() => {
+                            if (!extracting) return;
+                            extractBar.Fraction = total > 0 ? (double)c / total : 0;
+                            ps3Label.Text = "Copying from the PS3 disc image: " + Gb(c) + " of " + Gb(total) + "   " + name;
+                        });
+                    }, () => cancelExtract);
+                }
+                if (!finished) { try { File.Delete(part); } catch { } break; }
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(part, path);
+            }
+            complete = !cancelExtract;
+        } catch (Exception ex) {
+            error = ex is IOException && (Marshal.GetHRForException(ex) & 0xFFFF) == 112 ? "The drive is full." : ex.Message;
+        } finally {
+            image.Dispose();
+        }
+        UiPost(() => FinishPs3Extract(dest, complete, error));
+    }
+
+    void FinishPs3Extract(string dest, bool complete, string error) {
+        extracting = false;
+        isoButton.Enabled = browseButton.Enabled = dataBox.Enabled = true;
+        if (ps3Button != null) ps3Button.Enabled = ps3ClearButton.Enabled = true;
+        extractBar.Visible = false;
+        if (complete) {
+            SetPs3Root(dest);
+            SetStatus("Your PS3 copy is ready: the PlayStation-style menus are rebuilt with it when you press Play.", false);
+        } else if (error != null) {
+            UpdatePs3Label();
+            SetStatus("Copying from the PS3 disc image stopped: " + error, true);
+            if (!closeAfterPs3Extract)
+                MessageBox.Show(this, "Copying from the PS3 disc image stopped:\r\n" + error, "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        } else {
+            UpdatePs3Label();
+            SetStatus("Copying from the PS3 disc image stopped. Choosing it again continues where it stopped.", false);
+        }
+        if (closeAfterPs3Extract) { Environment.ExitCode = complete ? 0 : 1; Close(); }
+    }
+
+    // (testing: "FIFA 10 Launcher.exe" --extract-ps3 <iso> copies the PS3 copy without questions, then exits)
+    public void ExtractPs3AndExit(string iso) {
+        closeAfterPs3Extract = true;
+        Shown += delegate { StartPs3Extract(iso); };
     }
 
     void SetStatus(string text, bool error) {
