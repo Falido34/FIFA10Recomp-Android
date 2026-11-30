@@ -4299,7 +4299,7 @@ index 6e9ac8ae..09406ff0 100644
 +REX_EXPORT(__imp__NetDll_getsockname, rex::kernel::xam::NetDll_getsockname_entry)
 +REX_EXPORT(__imp__NetDll_getsockopt, rex::kernel::xam::NetDll_getsockopt_entry)
 diff --git a/src/kernel/xam/xam_ui.cpp b/src/kernel/xam/xam_ui.cpp
-index e38cd256..e650e410 100644
+index e38cd256..9cbf66fd 100644
 --- a/src/kernel/xam/xam_ui.cpp
 +++ b/src/kernel/xam/xam_ui.cpp
 @@ -9,6 +9,26 @@
@@ -4329,7 +4329,19 @@ index e38cd256..e650e410 100644
  #include <rex/logging.h>
  #include <rex/runtime.h>
  #include <rex/string.h>
-@@ -29,6 +49,19 @@ REXCVAR_DEFINE_BOOL(headless, false, "Kernel",
+@@ -19,6 +39,11 @@
+ 
+ REXCVAR_DEFINE_BOOL(headless, false, "Kernel",
+                     "Don't display any UI, using defaults for prompts as needed");
++// [pc-settings] The Resolution row's output height. ReGPU renders exactly this (16:9: 1920 x 1080 for
++// 1080); the Classic renderer only scales by whole numbers, so it uses resolution_scale (2 for 1080,
++// drawn at 2560 x 1440 and scaled down). 0 = 720 x resolution_scale.
++REXCVAR_DEFINE_INT32(resolution_height, 0, "GPU",
++                     "Output height chosen in PC SETTINGS (ReGPU: 720, 1080, 1440, 2160, 2880; 0 = 720 x resolution_scale)");
+ #include <rex/kernel/xam/private.h>
+ #include <rex/hook.h>
+ #include <rex/input/input_system.h>
+@@ -29,6 +54,19 @@ REXCVAR_DEFINE_BOOL(headless, false, "Kernel",
  #include <rex/ui/imgui_drawer.h>
  #include <rex/ui/window.h>
  #include <rex/ui/windowed_app_context.h>
@@ -4349,7 +4361,7 @@ index e38cd256..e650e410 100644
  
  namespace rex {
  namespace kernel {
-@@ -592,6 +625,1416 @@ uint32_t XamShowMessageBoxUIEx_entry() {
+@@ -592,6 +630,1422 @@ uint32_t XamShowMessageBoxUIEx_entry() {
    return 0;
  }
  
@@ -5203,8 +5215,10 @@ index e38cd256..e650e410 100644
 +  std::vector<std::string> names;
 +};
 +
-+// cvar values for each option index
-+const int kScaleValues[] = {1, 2, 3, 4};
++// cvar values for each option index (Resolution: resolution_scale for the Classic renderer, which only
++// scales by whole numbers, and resolution_height for ReGPU, which renders the exact size)
++const int kScaleValues[] = {1, 2, 2, 3, 4};
++const int kHeightValues[] = {720, 1080, 1440, 2160, 2880};
 +const char* kAaValues[] = {"none", "fxaa", "fxaa_extreme"};
 +const int kAnisoValues[] = {0, 2, 3, 4, 5};  // anisotropic_override: 0 off, 2 = 2x .. 5 = 16x
 +const int kFpsValues[] = {60, 120, 144, -1};   // frame_rate_cap: vblanks per second, -1 = uncapped
@@ -5230,8 +5244,11 @@ index e38cd256..e650e410 100644
 +
 +PcSettings ReadCurrentPcSettings() {
 +  PcSettings s;
-+  const int scale = rex::cvar::Query<int32_t>("resolution_scale");
-+  s.resolution = std::clamp(scale, 1, 4) - 1;
++  const int scale = std::clamp(rex::cvar::Query<int32_t>("resolution_scale"), 1, 4);
++  const int height = rex::cvar::Query<int32_t>("resolution_height");
++  s.resolution = scale == 1 ? 0 : scale == 2 ? 2 : scale + 1;   // (index into kScaleValues)
++  for (int i = 0; i < 5; ++i)
++    if (height > 0 && kHeightValues[i] == height) s.resolution = i;
 +  const bool fs = rex::cvar::Query<bool>("fullscreen");
 +  const bool excl = rex::cvar::Query<bool>("fullscreen_exclusive");
 +  s.display = !fs ? 0 : excl ? 1 : 2;
@@ -5272,7 +5289,7 @@ index e38cd256..e650e410 100644
 +// every other line of the file is kept.
 +void SavePcSettings(const PcSettings& s) {
 +  const auto path = ExeDir() / "fifa10.toml";
-+  static const char* kKeys[] = {"resolution_scale", "fullscreen", "fullscreen_exclusive", "swap_post_effect",
++  static const char* kKeys[] = {"resolution_scale", "resolution_height", "fullscreen", "fullscreen_exclusive", "swap_post_effect",
 +                                "anisotropic_override", "frame_rate_cap", "host_vsync", "button_prompts",
 +                                "gpu_plugin", "upscaler", "upscale_quality", "aspect_ratio"};
 +  std::vector<std::string> keep;
@@ -5295,6 +5312,7 @@ index e38cd256..e650e410 100644
 +  std::ofstream out(path, std::ios::trunc);
 +  out << "# --- PC SETTINGS (written by the game's PC SETTINGS screen) ---\n";
 +  out << "resolution_scale = " << kScaleValues[s.resolution] << "\n";
++  out << "resolution_height = " << kHeightValues[s.resolution] << "\n";
 +  out << "fullscreen = " << (s.display != 0 ? "true" : "false") << "\n";
 +  out << "fullscreen_exclusive = " << (s.display == 1 ? "true" : "false") << "\n";
 +  out << "swap_post_effect = \"" << kAaValues[s.aa] << "\"\n";
@@ -5329,7 +5347,7 @@ index e38cd256..e650e410 100644
 +  int argc = 0;
 +  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 +  std::wstring cmd;
-+  static const wchar_t* kManaged[] = {L"--resolution_scale", L"--fullscreen", L"--no-fullscreen",
++  static const wchar_t* kManaged[] = {L"--resolution_scale", L"--resolution_height", L"--fullscreen", L"--no-fullscreen",
 +                                      L"--fullscreen_exclusive", L"--swap_post_effect", L"--anisotropic_override",
 +                                      L"--window_width", L"--window_height", L"--frame_rate_cap",
 +                                      L"--host_vsync", L"--button_prompts", L"--gpu_plugin",
@@ -5365,8 +5383,8 @@ index e38cd256..e650e410 100644
 +// The options, in screen order: the panel's rows and the GAME SETTINGS > PC SETTINGS tab's.
 +const std::vector<PcOption>& PcOptionList() {
 +  static const std::vector<PcOption> list = {
-+      {"Resolution", "Sets the resolution the game is rendered at. Higher resolutions look sharper but need a faster graphics card. Takes effect after a restart.",
-+       {"1280 x 720 (Native)", "2560 x 1440", "3840 x 2160", "5120 x 2880"}},
++      {"Resolution", "Sets the resolution the game is rendered at. Higher resolutions look sharper but need a faster graphics card. (The Classic renderer draws 1920 x 1080 at 2560 x 1440 and scales it down.) Takes effect after a restart.",
++       {"1280 x 720 (Native)", "1920 x 1080", "2560 x 1440", "3840 x 2160", "5120 x 2880"}},
 +      {"Display Mode", "Choose between a window, exclusive fullscreen, or a borderless window that fills the screen.",
 +       {"Windowed", "Fullscreen", "Borderless Windowed"}},
 +      {"Anti-Aliasing", "Smooths jagged edges. FXAA High is smoother but slightly softer.",
@@ -5622,8 +5640,8 @@ index e38cd256..e650e410 100644
 +      const bool needs_restart = cur_.NeedsRestartComparedTo(applied_);
 +      ApplyLivePcSettings(cur_);
 +      SavePcSettings(cur_);
-+      REXKRNL_INFO("[pc-settings] applied: scale {} display {} aa {} aniso {} fps {} vsync {} renderer {} upscaler {} q{}",
-+                   kScaleValues[cur_.resolution], cur_.display, kAaValues[cur_.aa], kAnisoValues[cur_.aniso],
++      REXKRNL_INFO("[pc-settings] applied: height {} (scale {}) display {} aa {} aniso {} fps {} vsync {} renderer {} upscaler {} q{}",
++                   kHeightValues[cur_.resolution], kScaleValues[cur_.resolution], cur_.display, kAaValues[cur_.aa], kAnisoValues[cur_.aniso],
 +                   kFpsValues[cur_.fps], cur_.vsync, kRendererValues[cur_.renderer], kUpscalerValues[cur_.upscaler],
 +                   cur_.quality);
 +      applied_ = cur_;
@@ -5766,7 +5784,7 @@ index e38cd256..e650e410 100644
  }  // namespace xam
  }  // namespace kernel
  }  // namespace rex
-@@ -643,7 +2086,7 @@ REX_EXPORT_STUB(__imp__XamShowForcedNameChangeUI);
+@@ -643,7 +2097,7 @@ REX_EXPORT_STUB(__imp__XamShowForcedNameChangeUI);
  REX_EXPORT_STUB(__imp__XamShowFriendRequestUI);
  REX_EXPORT_STUB(__imp__XamShowFriendsUI);
  REX_EXPORT_STUB(__imp__XamShowFriendsUIp);

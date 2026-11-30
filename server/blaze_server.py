@@ -17,8 +17,13 @@ import datetime
 import os
 import socket
 import struct
+import sys
 
-from heat import (MSG_ERROR, MSG_NOTIFY, MSG_REPLY, MSG_REQUEST, Field, List, Map, Packet, T_STRING, T_STRUCT, T_INT8, T_INT32, T_INT64, T_UINT64, T_UINT16,
+# (the launcher runs this with its bundled embeddable Python, whose ._pth file leaves the script's own
+# folder off the import path: heat, relay and gamemanager live here)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from heat import (MSG_ERROR, MSG_NOTIFY, MSG_REPLY, MSG_REQUEST, MSG_TYPE_MASK, msg_number, Field, List, Map, Packet, T_STRING, T_STRUCT, T_INT8, T_INT32, T_INT64, T_UINT64, T_UINT16,
                   T_UINT32, Union, decode_fields, encode_message, pretty, read_packet)
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
@@ -53,7 +58,7 @@ log = Log()
 def describe(pkt: Packet, direction: str, peer: str) -> str:
     comp = COMPONENTS.get(pkt.component, "?")
     head = (f"{direction} {peer} {comp}({pkt.component:#06x}) cmd={pkt.command:#06x} "
-            f"{MSG_TYPES.get(pkt.msg_type, hex(pkt.msg_type))} id={pkt.msg_id} err={pkt.error:#x} "
+            f"{MSG_TYPES.get(pkt.msg_type & MSG_TYPE_MASK, hex(pkt.msg_type))} id={msg_number(pkt)} err={pkt.error:#x} "
             f"len={len(pkt.payload)}")
     if not pkt.payload:
         return head
@@ -80,7 +85,8 @@ class Session:
 
     def reply(self, req: Packet, fields: dict | None = None, error: int = 0):
         payload = encode_message(fields) if fields else b""
-        pkt = Packet(req.component, req.command, error, MSG_ERROR if error else MSG_REPLY, req.msg_id, payload)
+        mtype = (MSG_ERROR if error else MSG_REPLY) | (req.msg_type & ~MSG_TYPE_MASK & 0xFFFF)   # (message number's high bits)
+        pkt = Packet(req.component, req.command, error, mtype, req.msg_id, payload)
         log(describe(pkt, "->", self.peer))
         self.writer.write(pkt.encode())
 
@@ -258,9 +264,28 @@ def osdk_fetch_settings_groups(s: Session, req: Packet):
     s.reply(req, {"LGRP": List(T_STRUCT, groups)})
 
 
-# (0x0045/1, online-hub content: an error reply makes the client retry thousands of times; the
-# news-tile crash it was blamed for is fixed game-side by Fix_WebOfferNullString, so it gets the
-# default empty reply.)
+# Component 0x0045 = Dynamic Messaging (EA's in-game messages/ads; "DestroyDynamicMessaging").
+# Classes (fifadllzf visit functions): config sub_82D7BFA0 {CDRD, CERD, CMDI, CMMC: uint16},
+# getMessages request sub_82D7BA38 {LCAL, MODE ("FREEROAM", ...), PLAT, TITL, TOKN, USID},
+# reply sub_82D7BEC0 {ENUM int8, MSGS list<Message sub_82D7BD48 {DATA, HINT, IMGS list<{DATA, DURN}>,
+# MUID, TEXT list, TITL, TYPE}>}.
+#
+# 0x0045/2 (once, at sign-in) fetches the config. CDRD is the delay in seconds before the client asks
+# for messages again (measured: CDRD=7 -> one getMessages every 7 s). The empty reply this server used
+# to send made it 0, so the client asked ~30 times a second for as long as it was signed in, and
+# leaving online play ("Quit to Arena") waited forever, until the connection dropped. There are no
+# messages to give, so: once at sign-in, then hourly. (CERD, CMDI, CMMC: other delays/limits, not
+# needed while there are no messages; non-zero to be safe.) Env FIFA10_DM_CONFIG="a,b,c,d" overrides.
+DM_CONFIG = (3600, 3600, 30, 10)
+
+
+def dm_config(s: Session, req: Packet):
+    vals = os.environ.get("FIFA10_DM_CONFIG")
+    a, b, c, d = (int(v) for v in vals.split(",")) if vals else DM_CONFIG
+    s.reply(req, {"CDRD": Field(T_UINT16, a), "CERD": Field(T_UINT16, b), "CMDI": Field(T_UINT16, c),
+                  "CMMC": Field(T_UINT16, d)})
+
+
 ERROR_REPLY: set = set()
 ERR_SYSTEM = 0x0001
 
@@ -272,6 +297,7 @@ HANDLERS = {
     (0x0001, 0x00AA): auth_xbox_login,
     (0x0801, 0x0001): osdk_fetch_settings,
     (0x0801, 0x0002): osdk_fetch_settings_groups,
+    (0x0045, 0x0002): dm_config,
 }
 
 
@@ -331,7 +357,7 @@ class BlazeServer:
                     elif (pkt.component, pkt.command) in ERROR_REPLY:
                         log(f"   (error reply for {COMPONENTS.get(pkt.component, '?')} {pkt.command:#06x})")
                         s.reply(pkt, error=ERR_SYSTEM)
-                    elif pkt.msg_type == MSG_REQUEST:
+                    elif (pkt.msg_type & MSG_TYPE_MASK) == MSG_REQUEST:
                         log(f"   (unhandled {COMPONENTS.get(pkt.component, '?')} {pkt.command:#06x}: empty reply)")
                         s.reply(pkt)
                     await writer.drain()

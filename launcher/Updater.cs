@@ -121,7 +121,7 @@ static class Updater {
         if (u.Sha256 == null) throw new Exception("GitHub didn't give a checksum for the download");
         Directory.CreateDirectory(WorkDir);
         string path = Path.Combine(WorkDir, AssetName), part = path + ".part";
-        using (var sha = SHA256.Create()) {
+        using (var sha = new SHA256CryptoServiceProvider()) {
             using (var resp = Request(u.Url).GetResponse())
             using (var src = resp.GetResponseStream())
             using (var dst = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)) {

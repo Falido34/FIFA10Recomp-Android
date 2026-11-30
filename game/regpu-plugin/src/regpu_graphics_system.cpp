@@ -297,13 +297,17 @@ X_STATUS ReGpuGraphicsSystem::SetupGuestGpu(rex::runtime::FunctionDispatcher* di
 
   regpu::Config& config = regpu::GetConfig();
   const int scale = std::clamp(REXCVAR_GET(resolution_scale), 1, 4);
-  config.width = 1280 * scale;
-  config.height = 720 * scale;
+  // PC SETTINGS > Resolution: the exact output height (resolution_height, the SDK's: 1080 = 1920 x
+  // 1080, a scale of 1.5), else 720 x resolution_scale (settings saved before 1080p existed).
+  int height = std::atoi(rex::cvar::GetFlagByName("resolution_height").c_str());
+  if (height < 720 || height > 2880) height = 720 * scale;
+  config.width = uint32_t(height * 16 / 9);
+  config.height = uint32_t(height);
   // PC SETTINGS > Aspect Ratio 4:3 (aspect_ratio, the SDK's): the game is told the display is 4:3
   // and then draws a 960x720 frame of its own; the output is 4:3 too.
   if (rex::cvar::GetFlagByName("aspect_ratio") == "4:3") {
     config.frameWidth = 960;
-    config.width = 960 * scale;
+    config.width = uint32_t(height * 4 / 3);
   }
   config.vsync = rex::cvar::GetFlagByName("host_vsync") == "true";
   const int cap = std::atoi(rex::cvar::GetFlagByName("frame_rate_cap").c_str());

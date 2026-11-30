@@ -278,6 +278,11 @@ class LauncherForm : Form {
     string gameMode, gameServerIp, joinSecret;
     string joinCheckedFor;  // a server that failed the reachability check: the next Play joins anyway
     long gameStartUnix;
+    // room codes (Room.cs): the room this host opened, the room this player joined
+    RoomHost roomHost;
+    RoomJoin roomJoin;
+    bool roomOpening;
+    FlatButton copyCodeButton;
     // updates (installed copies: see Updater.cs)
     Label updateLabel;
     FlatButton updateButton;
@@ -389,7 +394,14 @@ class LauncherForm : Form {
         modeSection.Controls.AddRange(new Control[] { offlineButton, hostButton, joinButton });
 
         hostPanel = new Panel { Location = new Point(18, 80), Size = new Size(636, 126), BackColor = Theme.Panel };
-        hostInfo = new Label { Location = new Point(0, 0), Size = new Size(636, 44), ForeColor = Theme.Text };
+        hostInfo = new Label { Location = new Point(0, 0), Size = new Size(520, 44), ForeColor = Theme.Text };
+        // the room code (Room.cs), once Play has opened the room
+        copyCodeButton = new FlatButton("Copy code", false) { Location = new Point(526, 6), Size = new Size(110, 30), Visible = false };
+        copyCodeButton.Click += delegate {
+            if (roomHost == null) return;
+            try { Clipboard.SetText(RoomCode.Pretty(roomHost.Code)); SetStatus("Room code copied: send it to your friends.", false); } catch { }
+        };
+        hostPanel.Controls.Add(copyCodeButton);
         hostPanel.Controls.Add(hostInfo);
         hostPanel.Controls.Add(new Label { Text = "Internet address", Location = new Point(0, 50), AutoSize = true });
         publicBox = MakeBox(new Point(150, 46), 190);
@@ -400,18 +412,19 @@ class LauncherForm : Form {
         upnpState = new Label { Location = new Point(446, 50), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) };
         hostPanel.Controls.Add(upnpState);
         hostPanel.Controls.Add(new Label {
-            Text = "Players anywhere in the world join with your internet address. Play opens the ports on your\r\n" +
-                   "router automatically (UPnP); if your router refuses, forward TCP 42100, TCP 10041 and UDP 3658.",
+            Text = "Or players join with this internet address, if your router's ports are open: Play tries to open them\r\n" +
+                   "(UPnP); if your router refuses, forward TCP 42100, TCP 10041 and UDP 3658. Room codes need none of this.",
             Location = new Point(0, 82), Size = new Size(636, 40), ForeColor = Theme.Dim, Font = Theme.Medium(8.5f) });
         modeSection.Controls.Add(hostPanel);
 
         joinPanel = new Panel { Location = new Point(18, 80), Size = new Size(636, 126), BackColor = Theme.Panel };
-        joinPanel.Controls.Add(new Label { Text = "Server address", Location = new Point(0, 6), AutoSize = true });
+        joinPanel.Controls.Add(new Label { Text = "Room code or\r\nserver address", Location = new Point(0, 0), AutoSize = true, Font = Theme.Medium(9f) });
         serverBox = MakeBox(new Point(140, 2), 300);
         joinPanel.Controls.Add(serverBox);
         joinPanel.Controls.Add(new Label {
-            Text = "The address the host's launcher shows: their internet address (e.g. 203.0.113.7)\r\n" +
-                   "or, on the same network, their LAN address. You don't need to change anything on your router.",
+            Text = "The host's room code (like K7QM-4XZP), or click Join on their Discord invite. Or a server address:\r\n" +
+                   "their internet address (e.g. 203.0.113.7), or on the same network their LAN address.\r\n" +
+                   "You don't need to change anything on your router. Keep the launcher open while you play.",
             Location = new Point(0, 40), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Medium(9f) });
         modeSection.Controls.Add(joinPanel);
         Controls.Add(modeSection);
@@ -491,14 +504,25 @@ class LauncherForm : Form {
         serverBox.Text = settings.ServerAddress;
         publicBox.Text = settings.PublicIp;
         mode = settings.Mode == "host" || settings.Mode == "join" ? settings.Mode : "offline";
-        string lan = LanAddress();
-        var addrs = LocalAddresses();
-        string extra = addrs.Count > 1 ? "     also: " + string.Join(", ", addrs.Skip(1).Take(2)) : "";
-        hostInfo.Text = "Players on your network join with:   " + (lan ?? "(no network found)") + extra +
-                        "\r\nThe server starts when you press Play and stops when you close the launcher.";
+        ShowHostInfo();
         ValidateData();
         ValidateUser();
         UpdateMode();
+    }
+
+    // The host panel's top lines: the room code once the room is open, and the LAN address.
+    void ShowHostInfo() {
+        string lan = LanAddress();
+        var addrs = LocalAddresses();
+        string extra = addrs.Count > 1 ? "   also: " + string.Join(", ", addrs.Skip(1).Take(2)) : "";
+        string room = roomHost != null
+            ? "Room code:  " + RoomCode.Pretty(roomHost.Code) + "   friends anywhere join with it (or with your Discord invite)" +
+              (roomHost.Players > 0 ? ", " + roomHost.Players + " connected" : "")
+            : roomOpening ? "Opening a room code ..."
+            : "Press Play for a room code: friends anywhere join with it, no port forwarding.";
+        hostInfo.Text = room + "\r\nOn your network players can also join with:  " + (lan ?? "(no network found)") + extra;
+        hostInfo.ForeColor = roomHost != null ? Theme.Green : Theme.Text;
+        copyCodeButton.Visible = roomHost != null;
     }
 
     // First run: a disc folder next to the launcher, if there is one.
@@ -681,6 +705,13 @@ class LauncherForm : Form {
 
         string mode = CurrentMode();
         if (mode == "join") {
+            // joining someone else's game: this PC's own server (and its room) would only be in the way
+            if (serverProcess != null && !serverProcess.HasExited) {
+                StopServer();
+                ServerLog("Server stopped: you're joining another player's game.");
+            }
+            string code = RoomCode.Parse(serverBox.Text);
+            if (code != null) { JoinRoom(code); return; }
             string serverIp = ResolveIPv4(serverBox.Text.Trim());
             if (serverIp == null) { SetStatus("Could not find the server address \"" + serverBox.Text.Trim() + "\".", true); return; }
             if (joinCheckedFor == serverIp) { joinCheckedFor = null; LaunchGame(mode, serverIp); return; }
@@ -720,6 +751,7 @@ class LauncherForm : Form {
                     if (pub.Length == 0 && external != null && IsPublic(external)) { pub = external; publicBox.Text = external; }
                     EnsureFirewallRules();
                     if (!StartServer(pub)) { playButton.Enabled = true; return; }
+                    OpenRoom();
                     LaunchGame(mode, "127.0.0.1");
                 });
             });
@@ -760,22 +792,31 @@ class LauncherForm : Form {
             gameProcess = Process.Start(psi);
             gameProcess.EnableRaisingEvents = true;
             gameProcess.Exited += delegate {
-                BeginInvoke((Action)delegate { SetStatus("FIFA 10 closed.", false); playButton.Enabled = true; UpdateDiscord(); });
+                BeginInvoke((Action)delegate {
+                    SetStatus("FIFA 10 closed.", false); playButton.Enabled = true;
+                    if (roomJoin != null) { roomJoin.Dispose(); roomJoin = null; }   // (the joined room's tunnel)
+                    UpdateDiscord();
+                });
             };
             gameMode = mode;
             gameServerIp = mode == "host" ? "127.0.0.1" : serverIp;
-            // what friends join with: the host's internet address (else this PC's LAN address),
-            // or the server this player joined
+            // what friends join with: the room code (host: once the room is open; joiner: the room it
+            // joined), else the host's internet address (else this PC's LAN address) or the server joined
+            string shareCode = mode == "host" ? (roomHost != null ? roomHost.Code : null)
+                             : mode == "join" ? RoomCode.Parse(settings.ServerAddress) : null;
             string shareAddr = mode == "host" ? (settings.PublicIp.Length > 0 ? settings.PublicIp : LanAddress())
                              : mode == "join" ? settings.ServerAddress : null;
-            joinSecret = string.IsNullOrEmpty(shareAddr) ? null : DiscordIpc.SecretPrefix + shareAddr;
+            joinSecret = shareCode != null ? DiscordIpc.SecretPrefix + "room:" + shareCode
+                       : string.IsNullOrEmpty(shareAddr) ? null : DiscordIpc.SecretPrefix + shareAddr;
             gameStartUnix = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
             lastStatus = null;
             UpdateDiscord();
             PollServerStatus();
             playButton.Enabled = false;
             SetStatus(mode == "offline" ? "Starting FIFA 10 ..." :
-                      mode == "host" ? "Starting FIFA 10 on your server ..." : "Starting FIFA 10, joining " + serverIp + " ...", false);
+                      mode == "host" ? "Starting FIFA 10 on your server ..." :
+                      shareCode != null ? "Starting FIFA 10, joining room " + RoomCode.Pretty(shareCode) + " (keep the launcher open) ..." :
+                      "Starting FIFA 10, joining " + serverIp + " ...", false);
             if (mode != "host") WindowState = FormWindowState.Minimized;
         } catch (Exception ex) {
             SetStatus("Could not start FIFA 10: " + ex.Message, true);
@@ -810,14 +851,14 @@ class LauncherForm : Form {
         if (external != null && !IsPublic(external)) {
             upnpState.Text = "✗ Your internet provider shares your address (CGNAT)";
             upnpState.ForeColor = Theme.Red;
-            SetStatus("Players outside your network can't reach this PC (CGNAT). Use a VPN such as Radmin VPN, or let them host.", true);
+            SetStatus("Your provider shares your address (CGNAT), so players can't join by internet address. Room codes often still work; if not, let them host.", true);
         } else if (mapped) {
             upnpState.Text = "✓ Router ports opened";
             upnpState.ForeColor = Theme.Green;
         } else {
             upnpState.Text = "✗ " + (why ?? "Router did not open the ports");
             upnpState.ForeColor = Theme.Red;
-            SetStatus("Players outside your home can only join after you forward TCP 42100, TCP 10041 and UDP 3658 to " +
+            SetStatus("Room codes work without it; joining by internet address needs TCP 42100, TCP 10041 and UDP 3658 forwarded to " +
                       (LanAddress() ?? "this PC") + " in your router's settings.", true);
         }
     }
@@ -884,10 +925,10 @@ class LauncherForm : Form {
                     byte[] b = r.Address.GetAddressBytes();
                     if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
                         return "Your internet provider shares one internet address between homes (CGNAT, router " + hop +
-                               "): players can't connect to a server on this PC, even with port forwarding. Let the other player host: it plays the same.";
+                               "): players can't join this PC by internet address, even with port forwarding. Room codes often still work; if not, let the other player host.";
                     return "After your router the connection goes through another private network (" + hop + "). That usually means a " +
                            "second router (forward TCP 42100, TCP 10041 and UDP 3658 on both) or that your provider shares your " +
-                           "address (CGNAT). If players can't join, let the other player host: it plays the same.";
+                           "address (CGNAT). Room codes don't need the ports; if players still can't join, let the other player host.";
                 }
             }
         } catch { }
@@ -925,7 +966,7 @@ class LauncherForm : Form {
             // the user said no to the administrator prompt
         }
         if (python != null && Firewall.Blocked(python))
-            SetStatus("Windows Firewall still blocks Python on this network, so players outside can't connect.", true);
+            SetStatus("Windows Firewall still blocks Python on this network, so players can't join by internet address (room codes still work).", true);
     }
 
     // the python.exe that "py -3" / "python" really runs (firewall rules name the real file)
@@ -1061,15 +1102,70 @@ class LauncherForm : Form {
         if (e.Data == null) return;
         string line = e.Data;
         try {
-            BeginInvoke((Action)delegate {
-                if (logBox.TextLength > 60000) logBox.Text = logBox.Text.Substring(30000);
-                logBox.AppendText(line + "\r\n");
-            });
+            BeginInvoke((Action)delegate { ServerLog(line); });
         } catch { }
     }
 
     void StopServer() {
         try { if (serverProcess != null && !serverProcess.HasExited) serverProcess.Kill(); } catch { }
+        CloseRoom();
+    }
+
+    // ---------------------------------------------------------------- room codes (Room.cs)
+    // Host: a room code for the running server, so friends join without port forwarding.
+    void OpenRoom() {
+        if (roomHost != null || roomOpening) return;
+        roomOpening = true;
+        ShowHostInfo();
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            string error;
+            var room = RoomHost.Open(line => UiPost(() => ServerLog(line)), out error);
+            UiPost(() => {
+                roomOpening = false;
+                if (room == null) {
+                    ShowHostInfo();
+                    SetStatus("No room code this time: " + error + ". Friends can still join with your internet address if your ports are open.", true);
+                    return;
+                }
+                if (serverProcess == null || serverProcess.HasExited) { room.Dispose(); ShowHostInfo(); return; }   // (stopped meanwhile)
+                roomHost = room;
+                room.PlayersChanged += () => UiPost(() => { if (roomHost == room) ShowHostInfo(); });
+                ShowHostInfo();
+                if (gameMode == "host") { joinSecret = DiscordIpc.SecretPrefix + "room:" + room.Code; UpdateDiscord(); }
+                SetStatus("Room code " + RoomCode.Pretty(room.Code) + ": friends join with it (Join a server), or with your Discord invite.", false);
+            });
+        });
+    }
+
+    void CloseRoom() {
+        if (roomHost != null) { roomHost.Dispose(); roomHost = null; }
+        if (hostInfo != null) ShowHostInfo();
+    }
+
+    // Join by room code: the launcher reaches the host through both routers and serves the game its
+    // server on 127.0.0.1 (so it stays open while you play).
+    void JoinRoom(string code) {
+        if (roomJoin != null) { roomJoin.Dispose(); roomJoin = null; }
+        playButton.Enabled = false;
+        SetStatus("Joining room " + RoomCode.Pretty(code) + " ...", false);
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            string error;
+            var j = RoomJoin.Connect(code, IPAddress.Loopback, text => UiPost(() => {
+                if (text.StartsWith("[")) ServerLog(text); else SetStatus(text, false);
+            }), out error);
+            UiPost(() => {
+                playButton.Enabled = true;
+                if (j == null) { SetStatus("Couldn't join room " + RoomCode.Pretty(code) + ": " + error + ".", true); return; }
+                roomJoin = j;
+                j.Lost += () => UiPost(() => SetStatus("The connection to the host of room " + RoomCode.Pretty(code) + " was lost.", true));
+                LaunchGame("join", "127.0.0.1");
+            });
+        });
+    }
+
+    void ServerLog(string line) {
+        if (logBox.TextLength > 60000) logBox.Text = logBox.Text.Substring(30000);
+        logBox.AppendText(line + "\r\n");
     }
 
     static bool PortInUse(int port) {
@@ -1078,7 +1174,10 @@ class LauncherForm : Form {
         } catch { return false; }
     }
 
+    // The Python that runs the server: the one an installed copy brings (the mod builder's), so hosting
+    // needs nothing installed; else one on the PATH.
     static string FindPython() {
+        if (File.Exists(ModPython)) return ModPython;
         foreach (var name in new[] { "py.exe", "python.exe" }) {
             string path = Environment.GetEnvironmentVariable("PATH") ?? "";
             foreach (var d in path.Split(';')) {
@@ -1538,35 +1637,92 @@ class LauncherForm : Form {
                (p.StartsWith(@"ps3_game\usrdir\data\movies\") && p.EndsWith(".vp6"));
     }
 
-    // A disc key that decrypts the image (its data0.big then starts "BIG"): a .dkey beside it (the image's
-    // own name first), else one the player picks.
+    // A disc key that decrypts the image (its data0.big then starts "BIG"): the USA and European discs'
+    // keys are built in (Ps3Iso.KnownKeys); for another release, a .dkey beside the image (its own name
+    // first), else one the player picks. An image decrypted already (PS3Dec keeps the encrypted regions'
+    // list in sector 0) needs none.
     bool FindDiscKey(Ps3Iso image, Ps3Iso.Entry probe, string iso, bool ask) {
+        Func<byte[], bool> isBig = s => s != null && s[0] == 'B' && s[1] == 'I' && s[2] == 'G';
+        string disc = image.DiscId.Length > 0 ? " (disc " + image.DiscId + ")" : "";
+        // the image itself first: decrypted already, unfinished or unreadable?
+        byte[] raw;
+        try { raw = image.RawFirstSector(probe); }
+        catch (Exception ex) { if (ask) Ps3ImageProblem(image, iso, ex.Message); return false; }
+        if (isBig(raw)) { image.MarkDecrypted(); return true; }
+        if (raw != null && raw.All(b => b == 0)) {
+            if (ask) Ps3ImageProblem(image, iso, "The part of it that holds the game's data is empty (all zeros), as in a download that hasn't finished.");
+            return false;
+        }
+        // the built-in keys: this disc's by its ID, then each (a header may be unreadable or changed)
         Func<byte[], bool> fits = k => {
-            if (k == null) return false;
-            image.SetKey(k);
-            byte[] s = image.FirstSector(probe);
-            return s[0] == 'B' && s[1] == 'I' && s[2] == 'G';
+            try { image.SetKey(k); return isBig(image.FirstSector(probe)); } catch { return false; }
+        };
+        byte[] known;
+        bool knownDisc = Ps3Iso.KnownKeys.TryGetValue(image.DiscId, out known);
+        if (knownDisc && fits(known)) return true;
+        foreach (byte[] k in Ps3Iso.KnownKeys.Values) if (fits(k)) return true;
+        if (knownDisc) {
+            // (every copy of this disc has the same key: when it doesn't fit, the image is damaged)
+            if (ask) Ps3ImageProblem(image, iso, "Its game data doesn't decrypt, so the image is damaged or was changed.");
+            return false;
+        }
+        string why = null;   // (why the last key file couldn't be tried, if it couldn't)
+        Func<string, bool> fileFits = path => {
+            why = null;
+            byte[] file;
+            try {
+                if (!File.Exists(path)) return false;
+                if (new FileInfo(path).Length > 1 << 16) { why = Path.GetFileName(path) + " isn't a disc key: a .dkey file is 32 characters long."; return false; }
+                file = File.ReadAllBytes(path);
+            } catch (Exception ex) { why = "Couldn't read " + Path.GetFileName(path) + ": " + ex.Message; return false; }
+            var keys = Ps3Iso.KeysFrom(file);
+            if (keys.Count == 0) { why = Path.GetFileName(path) + " has no disc key in it: a .dkey holds 32 hex digits (0-9 and A-F)."; return false; }
+            try {
+                foreach (byte[] k in keys) { image.SetKey(k); if (isBig(image.FirstSector(probe))) return true; }
+            } catch (Exception ex) { why = "Couldn't check the key: " + ex.GetType().Name + ": " + ex.Message; }
+            return false;
         };
         var candidates = new List<string> { Path.ChangeExtension(iso, ".dkey") };
         try { candidates.AddRange(Directory.GetFiles(Path.GetDirectoryName(Path.GetFullPath(iso)), "*.dkey")); } catch { }
-        foreach (string c in candidates.Distinct(StringComparer.OrdinalIgnoreCase)) {
-            try { if (File.Exists(c) && fits(Ps3Iso.ParseKey(File.ReadAllText(c)))) return true; } catch { }
-        }
+        foreach (string c in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            if (fileFits(c)) return true;
         while (ask) {
-            var r = MessageBox.Show(this, Path.GetFileName(iso) + " is encrypted, as PS3 disc images from Redump are. Its disc key " +
-                                    "(a .dkey file, also from Redump) unlocks it.\r\n\r\nChoose the .dkey file now?",
+            var r = MessageBox.Show(this, Path.GetFileName(iso) + disc + " is encrypted, as PS3 disc images from Redump are. The launcher " +
+                                    "unlocks FIFA 10's USA and European discs by itself; this one needs its disc key (a .dkey file, " +
+                                    "also from Redump).\r\n\r\nChoose the .dkey file now?",
                                     "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (r != DialogResult.Yes) return false;
             using (var dlg = new OpenFileDialog()) {
                 dlg.Title = "Select the disc key (.dkey) of " + Path.GetFileName(iso);
                 dlg.Filter = "Disc key (*.dkey)|*.dkey|All files (*.*)|*.*";
                 if (dlg.ShowDialog(this) != DialogResult.OK) return false;
-                try { if (fits(Ps3Iso.ParseKey(File.ReadAllText(dlg.FileName)))) return true; } catch { }
+                if (fileFits(dlg.FileName)) return true;
             }
-            MessageBox.Show(this, "That key doesn't unlock this disc image. Choose the .dkey made for this exact disc.",
-                            "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            string text = why ?? "That key doesn't unlock this disc image" + disc + ".\r\n\r\nEvery PS3 release has its own key. " +
+                          "Choose the .dkey made for this exact disc" + (image.DiscId.Length > 0 ? " (" + image.DiscId + "; Redump lists its key)" : "") + ".";
+            MessageBox.Show(this, text + Ps3SizeNote(image), "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         return false;
+    }
+
+    // The Redump images of FIFA 10 for PS3, by disc ID: their size in bytes. Another size means another dump
+    // of the disc, or a copy that didn't finish.
+    static readonly Dictionary<string, long> Ps3RedumpSizes = new Dictionary<string, long> {
+        { "BLUS-30385", 7639531520L },    // FIFA Soccer 10 (USA) (En,Fr,Es)
+        { "BLES-00615", 10329325568L },   // FIFA 10 (Europe, Asia) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Pl,Ru,Cs,Hu)
+    };
+
+    static string Ps3SizeNote(Ps3Iso image) {
+        long want;
+        if (!Ps3RedumpSizes.TryGetValue(image.DiscId, out want) || image.Length == want) return "";
+        return "\r\n\r\nThis image is " + image.Length.ToString("N0") + " bytes, but the Redump image of " + image.DiscId + " is " +
+               want.ToString("N0") + " bytes: " + (image.Length < want ? "this copy looks unfinished (the download or copy stopped early)."
+                                                                       : "this is a different dump of the disc.");
+    }
+
+    void Ps3ImageProblem(Ps3Iso image, string iso, string detail) {
+        MessageBox.Show(this, "There's a problem with " + Path.GetFileName(iso) + ": " + detail + Ps3SizeNote(image) +
+                        "\r\n\r\nDownload or copy the disc image again.", "FIFA 10 Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     void StartPs3Extract(string iso) {
@@ -1771,6 +1927,12 @@ class LauncherForm : Form {
     void OnDiscordJoin(string secret) {
         if (!secret.StartsWith(DiscordIpc.SecretPrefix)) return;
         string addr = secret.Substring(DiscordIpc.SecretPrefix.Length).Trim();
+        // "room:<code>": the host's room code (Room.cs), else a server address
+        if (addr.StartsWith("room:")) {
+            string code = RoomCode.Parse(addr.Substring(5));
+            if (code == null) return;
+            addr = RoomCode.Pretty(code);
+        }
         if (addr.Length == 0) return;
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
@@ -1902,6 +2064,12 @@ class LauncherForm : Form {
             if (r != DialogResult.Yes) { e.Cancel = true; return; }
             cancelUpdate = true;
         }
+        if (roomJoin != null && GameRunning()) {
+            var r = MessageBox.Show(this, "You joined a room with its code: the launcher carries your connection to the host. " +
+                                    "Closing it disconnects you from the online game.\r\n\r\nClose anyway?",
+                                    "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) { e.Cancel = true; return; }
+        }
         if (serverProcess != null && !serverProcess.HasExited) {
             var r = MessageBox.Show(this, "Closing the launcher stops your server. Players connected to it will be disconnected.\r\n\r\nClose anyway?",
                                     "FIFA 10 Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
@@ -1926,6 +2094,8 @@ class LauncherForm : Form {
         if (statusTimer != null) statusTimer.Stop();
         if (discord != null) { discord.Dispose(); discord = null; }
         Upnp.ClosePorts();
+        CloseRoom();
+        if (roomJoin != null) { roomJoin.Dispose(); roomJoin = null; }
         settings.DataRoot = dataBox.Text.Trim().Trim('"');
         settings.Username = userBox.Text.Trim();
         settings.Mode = CurrentMode();

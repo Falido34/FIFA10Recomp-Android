@@ -7,14 +7,15 @@
 // on all but the last). Redump-style images keep the disc's encryption: sector 0 lists the plain
 // regions (u32 count, then u32 first and last sector of each, big-endian), and every sector outside
 // them is AES-128-CBC with the disc key and an IV of the sector number (big-endian, last 4 bytes).
-// The key is the disc's ".dkey" (32 hex digits; Redump publishes one per disc). Images decrypted
-// already (PS3Dec) need none.
+// The key is the disc's ".dkey" (32 hex digits; Redump publishes one per disc, and each release of a
+// game has its own). Images decrypted already (PS3Dec) need none, though they keep sector 0's list.
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Fifa10Launcher {
 
@@ -37,9 +38,11 @@ class Ps3Iso : IDisposable {
         var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
         try {
             if (fs.Length < 20 * SectorSize) { fs.Dispose(); return null; }
-            byte[] s1 = ReadAt(fs, SectorSize, 16);
+            byte[] s1 = ReadAt(fs, SectorSize, 48);
             if (Encoding.ASCII.GetString(s1, 0, 12) != "PlayStation3") { fs.Dispose(); return null; }
-            var iso = new Ps3Iso { fs = fs };
+            // the disc's ID after the magic ("BLES-00615", space padded)
+            string id = new string(Encoding.ASCII.GetString(s1, 16, 32).TakeWhile(c => c > ' ' && c < 127).ToArray());
+            var iso = new Ps3Iso { fs = fs, DiscId = id };
             byte[] s0 = ReadAt(fs, 0, SectorSize);
             long count = BE32(s0, 0);
             for (int i = 0; i < count && 8 + i * 8 + 8 <= SectorSize; i++)
@@ -68,18 +71,63 @@ class Ps3Iso : IDisposable {
     public void SetKey(byte[] k) {
         key = k;
         if (ecb != null) ecb.Dispose();
-        using (var aes = new AesManaged { Mode = CipherMode.ECB, Padding = PaddingMode.None, Key = k })
+        using (var aes = new AesCryptoServiceProvider { Mode = CipherMode.ECB, Padding = PaddingMode.None, Key = k })
             ecb = aes.CreateDecryptor();
     }
     ICryptoTransform ecb;   // (CBC by hand: one decryptor for every sector)
 
-    // A key from a .dkey file's text (32 hex digits), or null.
-    public static byte[] ParseKey(string text) {
-        string hex = new string((text ?? "").Where(Uri.IsHexDigit).ToArray());
-        if (hex.Length < 32) return null;
+    // The disc's ID from its header (e.g. BLES-00615 = FIFA 10 Europe/Asia), "" if it has none.
+    public string DiscId { get; private set; }
+
+    // The image's size in bytes.
+    public long Length { get { return fs.Length; } }
+
+    // An image decrypted already (PS3Dec): nothing is decrypted any more.
+    public void MarkDecrypted() {
+        plain.Clear();
+        plain.Add(new[] { 0L, long.MaxValue });
+    }
+
+    // The keys a key file may hold, to try in turn: 32 hex digits (Redump's .dkey, also inside other text
+    // such as "Disc Key: ...", or written as spaced bytes), or 16 raw bytes. Each is also tried as a
+    // "data1" value (what IRD files and 3k3y dumps hold), from which the disc key is made.
+    public static List<byte[]> KeysFrom(byte[] file) {
+        var keys = new List<byte[]>();
+        if (file == null || file.Length > 1 << 16) return keys;
+        if (file.Length == 16) keys.Add((byte[])file.Clone());
+        string text = Encoding.ASCII.GetString(file.Where(b => b != 0).ToArray());   // (UTF-16 text too)
+        foreach (string t in new[] { text, Regex.Replace(text, @"0[xX]|[\s:,;\-]", "") })
+            foreach (Match m in Regex.Matches(t, "[0-9A-Fa-f]{32}")) keys.Add(Hex(m.Value));
+        string all = new string(text.Where(Uri.IsHexDigit).ToArray());
+        if (all.Length >= 32) keys.Add(Hex(all.Substring(0, 32)));
+        foreach (byte[] k in keys.ToList()) {
+            keys.Add(FromData1(k, true));
+            keys.Add(FromData1(k, false));
+        }
+        return keys;
+    }
+
+    // The disc keys of the FIFA 10 PS3 discs (as Redump publishes them), so their images need no .dkey
+    // file. Other releases (Japan, Korea) still use one.
+    public static readonly Dictionary<string, byte[]> KnownKeys = new Dictionary<string, byte[]> {
+        { "BLUS-30385", Hex("35A2D12A4A2B80570346952E606A0641") },   // FIFA Soccer 10 (USA) (En,Fr,Es)
+        { "BLES-00615", Hex("CBCA2ED354B4ABBEAFA5152728A7826F") },   // FIFA 10 (Europe, Asia) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Pl,Ru,Cs,Hu)
+    };
+
+    static byte[] Hex(string s) {
         var k = new byte[16];
-        for (int i = 0; i < 16; i++) k[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+        for (int i = 0; i < 16; i++) k[i] = Convert.ToByte(s.Substring(i * 2, 2), 16);
         return k;
+    }
+
+    // disc key = AES-128-CBC(data1) with the PS3's fixed key and IV (psdevwiki "Disc key"; both
+    // directions are tried, and a key is only used when it really decrypts the disc)
+    static readonly byte[] Data1Key = Hex("380BCF0B53455B3C7817AB4FA3BA90ED");
+    static readonly byte[] Data1Iv  = Hex("69474772AF6FDAB342743AEFAA186287");
+    static byte[] FromData1(byte[] d1, bool encrypt) {
+        using (var aes = new AesCryptoServiceProvider { Mode = CipherMode.CBC, Padding = PaddingMode.None, Key = Data1Key, IV = Data1Iv })
+        using (var t = encrypt ? aes.CreateEncryptor() : aes.CreateDecryptor())
+            return t.TransformFinalBlock(d1, 0, 16);
     }
 
     // Every file (Joliet names).
@@ -125,6 +173,14 @@ class Ps3Iso : IDisposable {
     // The file's first sector, decrypted: lets the caller check the key.
     public byte[] FirstSector(Entry e) { return ReadSectors(e.Extents[0][0], 1); }
 
+    // ... and as stored: plain data there, where sector 0 says the disc is encrypted, means the image was
+    // decrypted already. (null when sector 0 lists that sector as plain anyway)
+    public byte[] RawFirstSector(Entry e) {
+        long s = e.Extents[0][0];
+        if (plain.Any(r => s >= r[0] && s <= r[1])) return null;
+        return ReadAt(fs, s * SectorSize, SectorSize);
+    }
+
     // Copies a file to `target`; progress(bytes) after each block. False if cancelled.
     public bool CopyFile(Entry e, Stream target, Action<long> progress, Func<bool> cancelled) {
         foreach (long[] x in e.Extents) {
@@ -155,7 +211,7 @@ class Ps3Iso : IDisposable {
         return b;
     }
 
-    // AES-128-CBC: each block decrypted, then XORed with the previous ciphertext block (the IV first).
+    // AES-128-CBC (Windows' own AES, which FIPS mode allows): each block decrypted, then XORed with the previous ciphertext block (the IV first).
     void Decrypt(byte[] b, int at, long sector) {
         var cipher = new byte[SectorSize];
         Buffer.BlockCopy(b, at, cipher, 0, SectorSize);

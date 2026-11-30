@@ -23,7 +23,9 @@ for path in sorted(glob.glob(os.path.join(args.dump, args.base.upper() + "_*.bin
     words = struct.unpack(">%dI" % n, data[: n * 4])
     if name == ".text":
         for i, w in enumerate(words):
-            if (w >> 26) != 15 or ((w >> 16) & 0x1F) != 0 or (w & 0xFFFF) != (target >> 16):
+            # lis rd, hi: hi is the target's high half, plus one when addi's low half is negative
+            hi = w & 0xFFFF
+            if (w >> 26) != 15 or ((w >> 16) & 0x1F) != 0 or hi not in ((target >> 16), ((target >> 16) + 1) & 0xFFFF):
                 continue
             rd = (w >> 21) & 0x1F
             for j in range(i + 1, min(i + 9, n)):
@@ -31,9 +33,9 @@ for path in sorted(glob.glob(os.path.join(args.dump, args.base.upper() + "_*.bin
                 op = x >> 26
                 if op == 14 and ((x >> 16) & 0x1F) == rd:
                     lo = x & 0xFFFF
-                    v = ((target >> 16) << 16) + (lo - 0x10000 if lo & 0x8000 else lo)
+                    v = (hi << 16) + (lo - 0x10000 if lo & 0x8000 else lo)
                 elif op == 24 and ((x >> 21) & 0x1F) == rd:
-                    v = ((target >> 16) << 16) | (x & 0xFFFF)
+                    v = (hi << 16) | (x & 0xFFFF)
                 else:
                     continue
                 if v & 0xFFFFFFFF == target:

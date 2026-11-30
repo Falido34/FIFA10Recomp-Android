@@ -347,6 +347,15 @@ def pretty(fields, indent: int = 2) -> str:
 
 HEADER = struct.Struct(">HHHHHH")  # length, component, command, error, msg type, msg id
 MSG_REQUEST, MSG_REPLY, MSG_NOTIFY, MSG_ERROR = 0x0000, 0x1000, 0x2000, 0x3000
+# The "msg type" word is the type in its top 4 bits only: the message number goes on into its low
+# 12 bits once the 16-bit id field passes 65535 (the client numbers every request; FIFA 10 asks for
+# in-game ads ~30 times a second, so that happens after about 40 minutes online). A reply echoes
+# those bits with the id.
+MSG_TYPE_MASK = 0xF000
+
+
+def msg_number(pkt: "Packet") -> int:
+    return ((pkt.msg_type & 0x0FFF) << 16) | pkt.msg_id
 
 
 @dataclass

@@ -26,9 +26,9 @@ game: GAME SETTINGS.
 
 Optional: your FIFA 10 PS3 copy (USA or Europe) adds EA's own PS3 button icons and the PS3
 version's tutorial videos. Choose it with "PS3 copy..." in the launcher: its disc image (.iso) or
-its folder (the one with PS3_GAME). A disc image is copied out once (about 2.5 GB); an encrypted
-one, as Redump's are, needs its disc key: put its .dkey file next to the .iso (the launcher also
-asks for it). The menus are rebuilt with it the next time you press Play.
+its folder (the one with PS3_GAME). A disc image is copied out once (about 2.5 GB). The launcher
+unlocks the USA and European discs' encryption itself, so no .dkey file is needed. The menus are
+rebuilt with it the next time you press Play.
 
 Start the game with the FIFA 10 shortcut or "FIFA 10 Launcher.exe" (not fifa10.exe): the
 launcher loads the PlayStation-style menus, the PC settings and the online settings.
@@ -42,26 +42,36 @@ Playing online with a friend who is hosting
    few minutes once.
    Already extracted it? Click "Folder..." and choose that folder instead.
 4. Username: pick a name. It must be different from your friend's.
-5. Choose "Join a server" and type the internet address your friend sends you.
+5. Choose "Join a server" and type the room code your friend sends you (like K7QM-4XZP).
+   Or, with Discord, just click Join on their invite.
 6. Press Play, then go to ONLINE GAME MODES and start a Quick Match. Your friend does the same.
+   Keep the launcher open while you play: your connection to the host runs through it.
 
-You don't need to open any ports when you join. Only the host does.
-If Windows asks whether to allow the game on the network, click Allow.
+Nobody needs to open ports or change anything on their router for a room code.
+If Windows asks whether to allow the game or the launcher on the network, click Allow.
 
 Discord: with Discord open, your status shows FIFA 10. While you play online, friends
 can click "Ask to Join", or you can invite them from a chat (+ > Invite to FIFA 10).
 Accepting an invite starts the launcher and joins that game.
 
-Hosting (optional)
-------------------
-Hosting needs Python 3 (python.org; tick "Add python.exe to PATH" during setup).
-Choose "Host a server" and press Play. The launcher opens the ports on your router
-automatically if UPnP is on; if not, forward TCP 42100, TCP 10041 and UDP 3658 to your PC.
-Send the internet address shown in the launcher to the other player.
-Only one of you needs to host, and it doesn't matter who: all match traffic goes through the
-server, so the game plays the same either way. If one player's router won't let others in (no UPnP,
-port forwarding not working, or a provider that shares addresses: CGNAT), the other player hosts.
-When joining, the launcher first checks that the server answers and tells you if it doesn't.
+Hosting
+-------
+Choose "Host a server" and press Play. The launcher starts the server and shows a room code
+(the "Copy code" button copies it). Send it to the other player, or invite them on Discord.
+Only one of you needs to host, and it doesn't matter who: the game plays the same either way.
+
+How room codes work: the two launchers meet through free public message servers (MQTT; what
+they send is encrypted with the room code), find their internet addresses with a STUN server,
+and then connect straight to each other (UDP hole punching), as Dolphin's room codes do.
+Some routers can't be connected through this way (a strict NAT, or some providers that share
+addresses: CGNAT). If joining says it can't reach the host, swap: the other player hosts.
+
+Joining by internet address (the old way) still works: the joining player types the host's
+internet address instead of a code. Then the host's router must let them in: the launcher opens
+the ports automatically if UPnP is on; if not, forward TCP 42100, TCP 10041 and UDP 3658 to
+the host's PC. On the same network, use the host's LAN address shown in the launcher.
+When joining by address, the launcher first checks that the server answers and tells you if
+it doesn't.
 
 PC settings
 -----------
@@ -77,6 +87,8 @@ after a restart: set Restart Game to "Restart Now".
   (about half a minute), so nothing stutters or flickers later; after that it starts at once.
 - Upscaler (ReGPU only): Off, FSR 1, FSR 3 or DLSS. DLSS needs an NVIDIA RTX card;
   FSR works on any card. Upscaler Quality: Native (anti-aliasing only) to Ultra Performance.
+- Resolution: 1280 x 720 (the console's), 1920 x 1080, 2560 x 1440, 3840 x 2160 or 5120 x 2880.
+  ReGPU draws exactly that; Classic draws 1920 x 1080 at 2560 x 1440 and scales it down.
 - Aspect Ratio: 16:9 or 4:3. In 4:3 the game lays out its picture and HUD for a 4:3 screen,
   as on a standard TV or CRT.
 

@@ -9,7 +9,9 @@ $root = Split-Path $PSScriptRoot -Parent
 $rel  = "$root\game\out\build\release"
 $zip  = if ($Out) { $Out } else { "$root\dist\FIFA 10 PC.zip" }
 
-if (Get-Process fifa10 -ErrorAction SilentlyContinue) { Write-Host "Close the game first (its files are in use)." -ForegroundColor Red; exit 1 }
+# (only a game started from the build folder holds the files packed here; an installed copy may run)
+if (Get-Process fifa10 -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$rel\", [StringComparison]::OrdinalIgnoreCase) }) {
+    Write-Host "Close the game first (its files are in use)." -ForegroundColor Red; exit 1 }
 # the embeddable Python + Pillow that run the mod builder (downloaded once into dist\python_runtime)
 & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\get_python.ps1"
 if ($LASTEXITCODE -ne 0) { throw "get_python.ps1 failed" }

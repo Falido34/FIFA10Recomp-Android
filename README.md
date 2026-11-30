@@ -32,9 +32,16 @@ renderer, online play through its own server, and a PlayStation-style option for
 **Online play**
 - Quick Match against friends through this project's own Blaze server (`server/`, Python), which the
   launcher starts when you host.
-- A relay carries match traffic, so only the host needs open ports, and the launcher opens them with
-  UPnP.
-- Discord shows what you're playing, and friends can join from an invite or "Ask to Join".
+- Room codes, like Dolphin's: hosting gives you a code (K7QM-4XZP), and a friend anywhere joins with
+  it. No port forwarding is needed. The two launchers find each other through free public MQTT
+  brokers (the messages are encrypted with the code), learn their internet addresses from a STUN
+  server, and connect directly with UDP hole punching. Everything runs through that one connection.
+  As with Dolphin, a few routers (strict NAT, some CGNAT providers) can't be punched through; then
+  the other player hosts, or the host opens ports.
+- Joining by internet address still works: the launcher opens the host's ports with UPnP, or you
+  forward them.
+- Discord shows what you're playing, and friends can join from an invite or "Ask to Join". An
+  invite carries the room code, so no ports are needed there either.
 
 **PlayStation style** (optional, the default button style)
 - PS3 button prompts and PlayStation wording throughout the menus. With your own FIFA 10 **PS3** copy,
@@ -50,9 +57,11 @@ renderer, online play through its own server, and a PlayStation-style option for
   first start.
 - A Language choice among your disc's three languages (menus and text; the commentary language is
   in the game's settings).
-- Your FIFA 10 PS3 copy (USA or Europe, a folder or a disc image: an encrypted Redump image needs its
-  `.dkey` beside it) adds EA's PS3 button art and the PS3 tutorial videos.
-- Online username, hosting or joining a server, and the renderer choice.
+- Your FIFA 10 PS3 copy (USA or Europe, a folder or a disc image; encrypted Redump images of both
+  discs are unlocked by the launcher, no `.dkey` needed) adds EA's PS3 button art and the PS3
+  tutorial videos.
+- Online username, hosting (with a room code to share) or joining by room code or address, and the
+  renderer choice. Hosting uses the Python that ships with the release.
 - Updates itself: an installed launcher checks this repository's latest release when it starts and
   offers an Update button (it verifies the download against GitHub's SHA-256 and keeps your settings,
   game files and saves). "Check for updates" in its header turns this off.
