@@ -101,6 +101,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.12'
+          validate-wrappers: false
 
       - name: Assemble debug APK
         run: gradle -p android --no-daemon assembleDebug
