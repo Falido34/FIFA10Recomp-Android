@@ -1,0 +1,90 @@
+name: Android ARM64 SDK validation
+
+on:
+  push:
+    branches: [android-arm64]
+    paths:
+      - 'android/**'
+      - 'patches/rexglue-sdk.patch'
+      - '.github/workflows/android-sdk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-rexglue-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout FIFA project
+        uses: actions/checkout@v4
+        with:
+          ref: android-arm64
+          submodules: recursive
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "ndk;28.2.13676358" "cmake;3.31.6" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Fetch ReXGlue and Rayman Android patches
+        run: |
+          git clone --branch v0.10.1 https://github.com/rexglue/rexglue-sdk.git rexglue-sdk
+          git -C rexglue-sdk submodule update --init --recursive
+          git clone --depth 1 https://github.com/XDanfr/RaymanOriginsRecomp.git rayman-reference
+
+      - name: Apply Android platform and performance patches
+        run: |
+          set -eux
+          SDK="$GITHUB_WORKSPACE/rexglue-sdk"
+          PATCHES="$GITHUB_WORKSPACE/rayman-reference/android/rexglue-patches"
+          for patch in \
+            0001-Android-arm64-support-platform-detection-ANativeWind.patch \
+            0002-Android-call-the-platform-AndroidInitialize-hooks-lo.patch \
+            0005-memory_posix-commit-guest-memory-with-mprotect-not-b.patch \
+            0006-threading_posix-WaitMultiple-sleeps-until-a-handle-i.patch
+          do
+            git -C "$SDK" apply --3way --check "$PATCHES/$patch"
+            git -C "$SDK" apply --3way "$PATCHES/$patch"
+          done
+          git -C "$SDK" apply --3way --check "$GITHUB_WORKSPACE/patches/rexglue-sdk.patch"
+          git -C "$SDK" apply --3way "$GITHUB_WORKSPACE/patches/rexglue-sdk.patch"
+
+      - name: Configure ReXGlue for Android ARM64
+        run: |
+          cmake -S rexglue-sdk -B rexglue-sdk/out/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREXGLUE_ENABLE_TRACY=OFF \
+            -DREXGLUE_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/sdk-android-arm64"
+
+      - name: Build and install ReXGlue
+        run: |
+          cmake --build rexglue-sdk/out/android-arm64 --parallel 2
+          cmake --install rexglue-sdk/out/android-arm64
+
+      - name: Upload Android SDK libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: rexglue-android-arm64-sdk
+          path: |
+            sdk-android-arm64/lib/*.so
+            sdk-android-arm64/include/
+            sdk-android-arm64/lib/cmake/
+          if-no-files-found: error
+          retention-days: 7
